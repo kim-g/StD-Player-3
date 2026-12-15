@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Windows.Threading;
@@ -22,6 +22,7 @@ namespace Sound
         protected int _SoundCard;
         protected long LastPos;
         protected BASSFlag AudioChannel = BASSFlag.BASS_SPEAKER_FRONT;
+        private GCHandle _hGCFile;
 
         /// <summary>
         /// Получение текущей позиции.
@@ -195,20 +196,39 @@ namespace Sound
         }
 
         /// <summary>
+        /// Освобождает текущий поток и закрепленный буфер в памяти
+        /// </summary>
+        protected void FreeCurrentStream()
+        {
+            if (Channel != 0)
+            {
+                Bass.BASS_StreamFree(Channel);
+                Channel = 0;
+            }
+            if (_hGCFile.IsAllocated)
+            {
+                _hGCFile.Free();
+            }
+        }
+
+        /// <summary>
         /// Открыть файл для проигрывания из потока.
         /// </summary>
         /// <param name="FileStream">Поток</param>
         /// <param name="repeate">Повторять ли звук после окончания</param>
         public void Open(Stream FileStream, bool repeate = false)
         {
-            Bass.BASS_StreamFree(Channel);
+            FreeCurrentStream();
+            if (FileStream == null) return;
+            if (FileStream is MemoryStream ms && ms.TryGetBuffer(out ArraySegment<byte> seg) && seg.Offset == 0 && seg.Count == ms.Length)
+            {
+                Open(seg.Array, repeate);
+                return;
+            }
             long length = FileStream.Length;
-            // create the buffer which will keep the file in memory
             byte[] buffer = new byte[length];
-            // read the file into the buffer
             FileStream.Position = 0;
             FileStream.Read(buffer, 0, (int)length);
-            // buffer is filled, file can be closed
 
             Open(buffer, repeate);
         }
@@ -220,15 +240,15 @@ namespace Sound
         /// <param name="repeate">Повторять ли звук после окончания</param>
         public void Open(byte[] ByteStream, bool repeate = false)
         {
+            FreeCurrentStream();
+            if (ByteStream == null || ByteStream.Length == 0) return;
             SetDevice(SoundCard);
-            GCHandle _hGCFile;
             Repeate = repeate;
             BASSFlag Loop = repeate
                 ? BASSFlag.BASS_MUSIC_LOOP
                 : BASSFlag.BASS_DEFAULT;
 
             _hGCFile = GCHandle.Alloc(ByteStream, GCHandleType.Pinned);
-            // create the stream (AddrOfPinnedObject delivers the necessary IntPtr)
             Channel = Bass.BASS_StreamCreateFile(_hGCFile.AddrOfPinnedObject(),
                               0L, ByteStream.Length, BASSFlag.BASS_SAMPLE_FLOAT | Loop | AudioChannel);
             Bass.BASS_ErrorGetCode();

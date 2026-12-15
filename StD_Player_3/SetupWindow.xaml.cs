@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text;
@@ -89,7 +89,8 @@ namespace StD_Player_3
             {
                 SO.AudioDevices = Standartdevices;
                 SO.SetDevice(SW.Config.GetConfigValue($"Desk_{SO.Desk}_Sound_Card"));
-                SO.Balance = SW.BalanceDic[SW.Config.GetConfigValue($"Desk_{SO.Desk}_Pan")];
+                string panVal = SW.Config.GetConfigValue($"Desk_{SO.Desk}_Pan");
+                SO.Balance = SW.BalanceDic.TryGetValue(panVal, out int bal) ? bal : 0;
             }
 
             BASS_ASIO_DEVICEINFO[] ASIOCards = BassAsio.BASS_ASIO_GetDeviceInfos();

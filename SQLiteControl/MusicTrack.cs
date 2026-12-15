@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.IO;
 
 namespace SQLite
@@ -48,6 +48,17 @@ namespace SQLite
         }
 
         /// <summary>
+        /// Открыть файл из массива байтов (быстрая загрузка из SQLite)
+        /// </summary>
+        public MusicTrack(byte[] rawBytes, string number, string name, bool repeat)
+        {
+            Number = number;
+            Name = name;
+            Repeat = repeat;
+            Data = new MemoryStream(rawBytes ?? Array.Empty<byte>(), writable: false);
+        }
+
+        /// <summary>
         /// Получить номер трека и его название
         /// </summary>
         public string FullName()
@@ -65,7 +76,7 @@ namespace SQLite
         {
             if (disposing)
             {
-                Data.Dispose();
+                Data?.Dispose();
                 Data = null;
                 this.Name = null;
                 this.Number = null;

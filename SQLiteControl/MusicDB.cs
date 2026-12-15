@@ -1,4 +1,4 @@
-﻿using System.Collections.Generic;
+using System.Collections.Generic;
 using SQLite;
 using System.Data;
 using System.IO;
@@ -96,6 +96,45 @@ COMMIT;";
         }
 
         /// <summary>
+        /// Производит загрузку всех дек за один запрос без конкурентного доступа к соединению
+        /// </summary>
+        public Dictionary<byte, List<MusicTrack>> LoadAllDesks()
+        {
+            var result = new Dictionary<byte, List<MusicTrack>>
+            {
+                { 1, new List<MusicTrack>() },
+                { 2, new List<MusicTrack>() },
+                { 3, new List<MusicTrack>() }
+            };
+
+            DataTable deskData = ReadTable(@"SELECT desk.desk_n, desk.number, files.file, 
+	case when desk.title='' then files.title else desk.title end title, files.cycle  
+FROM files INNER JOIN desk ON (desk.file = files.id) 
+WHERE desk.desk_n IN (1, 2, 3) 
+ORDER BY desk.desk_n, desk.`order`");
+
+            if (deskData == null) return result;
+
+            for (int i = 0; i < deskData.Rows.Count; i++)
+            {
+                byte deskN = Convert.ToByte(deskData.Rows[i].ItemArray[0], EnCI);
+                byte[] rawBytes = deskData.Rows[i].ItemArray[2] as byte[] ?? Array.Empty<byte>();
+                MusicTrack mt = new MusicTrack(
+                    rawBytes,
+                    deskData.Rows[i].ItemArray[1].ToString(),
+                    deskData.Rows[i].ItemArray[3].ToString(),
+                    deskData.Rows[i].ItemArray[4].ToString() == "1");
+                if (result.TryGetValue(deskN, out List<MusicTrack> list))
+                {
+                    list.Add(mt);
+                }
+            }
+
+            deskData.Dispose();
+            return result;
+        }
+
+        /// <summary>
         /// Производит загрузку деки
         /// </summary>
         /// <param name="DeskN"></param>
@@ -110,18 +149,15 @@ FROM files INNER JOIN desk ON (desk.file = files.id)
 WHERE desk.desk_n = " + DeskN.ToString(EnCI) + @" 
 ORDER BY desk.`order`");
 
-            for (int i=0; i< DeskData.Rows.Count; i++)
-            {
-                Stream MS = new MemoryStream();
-                MS.Write((byte[])DeskData.Rows[i].ItemArray[2], 0,
-                    ((byte[])DeskData.Rows[i].ItemArray[2]).Length);
-                MS.Position = 0;
+            if (DeskData == null) return DeskList;
 
-                MusicTrack MT = new MusicTrack(MS,
+            for (int i = 0; i < DeskData.Rows.Count; i++)
+            {
+                byte[] rawBytes = DeskData.Rows[i].ItemArray[2] as byte[] ?? Array.Empty<byte>();
+                MusicTrack MT = new MusicTrack(rawBytes,
                     DeskData.Rows[i].ItemArray[1].ToString(), DeskData.Rows[i].ItemArray[3].ToString(),
                     DeskData.Rows[i].ItemArray[4].ToString() == "1");
                 DeskList.Add(MT);
-                MS.Dispose();
             }
 
             DeskData.Dispose();

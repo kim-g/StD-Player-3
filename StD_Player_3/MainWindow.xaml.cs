@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -127,9 +127,26 @@ namespace StD_Player_3
             return Value * Scale;
         }
 
-        private void LoadMusic(string MusicDBFileName)
+        private async Task LoadMusicAsync(string MusicDBFileName)
         {
+            if (string.IsNullOrWhiteSpace(MusicDBFileName))
+            {
+                Loading = false;
+                return;
+            }
+
+            string dbPath = System.IO.Path.GetFullPath(System.IO.Path.Combine(
+                Config.GetConfigValue("MusicDir"),
+                System.IO.Path.ChangeExtension(MusicDBFileName, ".sdb")));
+
+            if (!File.Exists(dbPath))
+            {
+                Loading = false;
+                return;
+            }
+
             Grid LoadGrid = new Grid();
+            Panel.SetZIndex(LoadGrid, 999);
             Rectangle LoadRect = new Rectangle() { Margin = new Thickness(0) };
             LoadRect.SetResourceReference(Rectangle.FillProperty, "LoadingBackground");
             LoadGrid.Children.Add(LoadRect);
@@ -147,43 +164,46 @@ namespace StD_Player_3
             LoadGrid.Children.Add(LoadLabel);
             Grid.SetRow(LoadGrid, 0);
             Grid.SetRowSpan(LoadGrid, 3);
-            Grid.SetColumn(LoadGrid, 0);
-            Grid.SetColumnSpan(LoadGrid, 2);
             MainGrid.Children.Add(LoadGrid);
-            Thread.SpinWait(100);
 
             Loading = true;
-            Dispatcher.Invoke(DispatcherPriority.ContextIdle, new Action(delegate ()
+            try
             {
-                MusicDB MDB = null;
-                MDB = new MusicDB(System.IO.Path.GetFullPath(System.IO.Path.Combine(
-                            Config.GetConfigValue("MusicDir"),
-                            System.IO.Path.ChangeExtension(MusicDBFileName, ".sdb"))));
-                SpNameLabel.Content = MDB.Name;
+                // Гарантируем, что WPF успеет отрисовать окно «Загрузка спектакля» до начала чтения БД
+                await Dispatcher.InvokeAsync(() => { }, DispatcherPriority.Render);
+                await Task.Yield();
 
-                LoadSDB(MDB, SpNameLabel, MusicDBFileName, Channels);
+                var loaded = await Task.Run(() =>
+                {
+                    MusicDB mdb = new MusicDB(dbPath);
+                    string spName = mdb.Name;
+                    Dictionary<byte, List<MusicTrack>> desks = mdb.LoadAllDesks();
+                    return Tuple.Create(spName, desks);
+                });
 
+                SpNameLabel.Content = loaded.Item1;
+
+                for (int i = 0; i < Channels.Length; i++)
+                {
+                    byte deskNum = Channels[i].DeskN;
+                    List<MusicTrack> tracks = loaded.Item2.TryGetValue(deskNum, out var list)
+                        ? list
+                        : new List<MusicTrack>();
+                    Channels[i].LoadTrackList(tracks);
+                    await Dispatcher.Yield(DispatcherPriority.Background);
+                }
+
+                UpdateDeskLayout();
+            }
+            finally
+            {
                 MainGrid.Children.Remove(LoadGrid);
-
                 Loading = false;
-            }));
+            }
         }
 
-        private void LoadSDB(MusicDB MDB, Label NameLabel, string MusicDBFileName, Desk[] Channel)
+        private void UpdateDeskLayout()
         {
-            Task<List<MusicTrack>>[] LoadDesks = new Task<List<MusicTrack>>[Channels.Length];
-            for (int i = 0; i < Channels.Length; i++)
-            {
-                int j = i;
-                LoadDesks[i] = Task.Run(() => { return MDB.LoadDesk(Channel[j].DeskN); });
-            }
-
-            Task.WaitAll(LoadDesks);
-            for (int i = 0; i < Channels.Length; i++)
-                Channel[i].LoadTrackList(LoadDesks[i].Result);
-
-            
-
             switch (DeskCount)
             {
                 case 1:
@@ -241,13 +261,13 @@ namespace StD_Player_3
             }
         }
 
-        private void button_Click_4(object sender, RoutedEventArgs e)
+        private async void button_Click_4(object sender, RoutedEventArgs e)
         {
             string LoadSp = OpenSpectacle.Open(this, Config.GetConfigValue("MusicDir"));
             if (LoadSp == null) return;
             Config.SetConfigValue("file", LoadSp);
             if (File.Exists(System.IO.Path.Combine(Config.GetConfigValue("MusicDir"), LoadSp)))
-                LoadMusic(LoadSp);
+                await LoadMusicAsync(LoadSp);
         }
 
         private void Window_KeyDown(object sender, KeyEventArgs e)
@@ -314,7 +334,7 @@ namespace StD_Player_3
             }
         }
 
-        private void Window_Loaded(object sender, RoutedEventArgs e)
+        private async void Window_Loaded(object sender, RoutedEventArgs e)
         {
             TopRow.Height = new GridLength(ScaleTo(120.0));
             BottomRow.Height = new GridLength(ScaleTo(70.0));
@@ -347,8 +367,7 @@ namespace StD_Player_3
                         Sound.SoundChannel.Initiate(i);
                     break;
                 case SoundType.ASIO:
-                    for (int i = 1; i < BassAsio.BASS_ASIO_GetDeviceCount(); i++)
-                        Sound.ASIO_Channel.Initiate(i);
+                    Sound.ASIO_Channel.InitiateAll();
                     break;
             }
             Channels = new Desk[3];
@@ -359,7 +378,7 @@ namespace StD_Player_3
 
             SetSoundCards(Channels);
 
-            LoadMusic(Config.GetConfigValue("file"));
+            await LoadMusicAsync(Config.GetConfigValue("file"));
         }
 
         /// <summary>
@@ -368,39 +387,17 @@ namespace StD_Player_3
         /// <param name="SoundCards">Массив звуковых карт</param>
         public void SetSoundCards(Desk[] SoundCards)
         {
-            // Настрокуа стандартной карты
-            int[] Channels = new int[SoundCards.Length];
-            for (int i = 0; i < Channels.Length; i++)
-                Channels[i] = -1;
-            BASS_DEVICEINFO[] Cards = Bass.BASS_GetDeviceInfos();
-            for (int Card = 0; Card < Cards.Length; Card++)
+            if (ST == SoundType.Standart)
             {
-                if (Cards[Card].id == null) continue;
-                for (int i = 0; i < SoundCards.Length; i++)
-                    if (Cards[Card].id == Config.GetConfigValue(ST == SoundType.Standart 
-                        ? $"Desk_{i + 1}_Sound_Card"
-                        : $"Desk_{i + 1}_ASIO_Output_Sound_Card"))
-                        Channels[i] = Card;
-            }
-            for (int i = 0; i < SoundCards.Length; i++)
-                SoundCards[i].Sound.SoundCard = Channels[i];
-            foreach (Desk D in SoundCards)
-            {
-                D.SetBalance(GetPan(D.DeskN));
-                D.CurrentTrack = D.CurrentTrack;
-            }
-
-            // Настройка ASIO
-            if (ST == SoundType.ASIO)
-            {
+                int[] Channels = new int[SoundCards.Length];
                 for (int i = 0; i < Channels.Length; i++)
                     Channels[i] = -1;
-                BASS_ASIO_DEVICEINFO[] ASIOCards = BassAsio.BASS_ASIO_GetDeviceInfos();
-                for (int Card = 0; Card < ASIOCards.Length; Card++)
+                BASS_DEVICEINFO[] Cards = Bass.BASS_GetDeviceInfos();
+                for (int Card = 0; Card < Cards.Length; Card++)
                 {
-                    if (ASIOCards[Card].name == null) continue;
+                    if (Cards[Card].id == null) continue;
                     for (int i = 0; i < SoundCards.Length; i++)
-                        if (ASIOCards[Card].name == Config.GetConfigValue($"Desk_{i + 1}_ASIO_Sound_Card"))
+                        if (Cards[Card].id == Config.GetConfigValue($"Desk_{i + 1}_Sound_Card"))
                             Channels[i] = Card;
                 }
                 for (int i = 0; i < SoundCards.Length; i++)
@@ -410,6 +407,35 @@ namespace StD_Player_3
                     D.SetBalance(GetPan(D.DeskN));
                     D.CurrentTrack = D.CurrentTrack;
                 }
+                return;
+            }
+
+            // Настройка универсального ASIO
+            int[] asioDevices = new int[SoundCards.Length];
+            for (int i = 0; i < asioDevices.Length; i++)
+                asioDevices[i] = 0;
+
+            BASS_ASIO_DEVICEINFO[] ASIOCards = BassAsio.BASS_ASIO_GetDeviceInfos();
+            for (int Card = 0; Card < ASIOCards.Length; Card++)
+            {
+                if (ASIOCards[Card].name == null) continue;
+                for (int i = 0; i < SoundCards.Length; i++)
+                    if (ASIOCards[Card].name == Config.GetConfigValue($"Desk_{i + 1}_ASIO_Sound_Card"))
+                        asioDevices[i] = Card;
+            }
+
+            for (int i = 0; i < SoundCards.Length; i++)
+            {
+                SoundCards[i].Sound.SoundCard = 0; // BASS No-Sound декодер
+                if (SoundCards[i].Sound is Sound.ASIO_Channel asioChannel)
+                {
+                    asioChannel.OutputDevice = asioDevices[i];
+                }
+            }
+            foreach (Desk D in SoundCards)
+            {
+                D.SetBalance(GetPan(D.DeskN));
+                D.CurrentTrack = D.CurrentTrack;
             }
         }
 
@@ -489,7 +515,11 @@ namespace StD_Player_3
                 case SoundType.ASIO:
                     foreach (Desk Channel in Channels)
                     {
-                        Channel.Sound.SoundCard = SR.Desks[Channel.DeskN - 1].DeviceID;
+                        Channel.Sound.SoundCard = 0;
+                        if (Channel.Sound is Sound.ASIO_Channel asioChannel)
+                        {
+                            asioChannel.OutputDevice = SR.Desks[Channel.DeskN - 1].DeviceID;
+                        }
                         Channel.SetBalance((SR.Desks[Channel.DeskN - 1] as DeskOptionsASIO).ChannelsToInt());
                         Channel.CurrentTrack = Channel.CurrentTrack; // Для того, чтобы трек перезагрузился.
                     }

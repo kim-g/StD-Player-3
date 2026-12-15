@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text;
@@ -147,16 +147,37 @@ namespace StD_Player_3
             if (ASIO)
             {
                 foreach (AudioDevice device in ASIOAudioDevices)
+                {
                     if (device.ADID == VEN)
                         CardCB.SelectedItem = device;
+                }
+                if (CardCB.SelectedItem == null && ASIOAudioDevices.Count > 0)
+                    CardCB.SelectedIndex = 0;
+
+                if (CardCB.SelectedItem is AudioDevice selected)
+                {
+                    int outputs = Sound.ASIO_Channel.GetDeviceOutputChannelCount(selected.ID);
+                    for (int i = 0; i < 8; i++)
+                    {
+                        if (i >= outputs)
+                        {
+                            Boxes[i].IsChecked = false;
+                            Boxes[i].IsEnabled = false;
+                        }
+                    }
+                }
             }
             else
+            {
                 foreach (AudioDevice Sdevice in StandartAudioDevices)
+                {
                     if (Sdevice.ADID == VEN)
                         StandartCardCB.SelectedItem = Sdevice;
+                }
+                if (StandartCardCB.SelectedItem == null && StandartAudioDevices.Count > 0)
+                    StandartCardCB.SelectedIndex = 0;
+            }
         }
-
-
 
         /// <summary>
         /// Возвращает параметры деки.
@@ -166,10 +187,12 @@ namespace StD_Player_3
             get
             {
                 DeskOptionsASIO DO = new DeskOptionsASIO();
-                DO.DeviceID = (CardCB.SelectedItem as AudioDevice).ID;
-                DO.DeviceName = (CardCB.SelectedItem as AudioDevice).ADID;
-                DO.StandartDeviceID = (StandartCardCB.SelectedItem as AudioDevice).ID;
-                DO.StandartDeviceName = (StandartCardCB.SelectedItem as AudioDevice).ADID;
+                AudioDevice asioDev = CardCB.SelectedItem as AudioDevice;
+                AudioDevice stdDev = StandartCardCB.SelectedItem as AudioDevice;
+                DO.DeviceID = asioDev?.ID ?? 0;
+                DO.DeviceName = asioDev?.ADID ?? string.Empty;
+                DO.StandartDeviceID = stdDev?.ID ?? 0;
+                DO.StandartDeviceName = stdDev?.ADID ?? string.Empty;
                 for (int i = 0; i < 8; i++)
                     DO.OutputChannels[i] = Boxes[i].IsChecked == true;
                 return DO;
