@@ -55,7 +55,8 @@ namespace SQLite
             Number = number;
             Name = name;
             Repeat = repeat;
-            Data = new MemoryStream(rawBytes ?? Array.Empty<byte>(), writable: false);
+            byte[] bytes = rawBytes ?? new byte[0];
+            Data = new MemoryStream(bytes, 0, bytes.Length, false, true);
         }
 
         /// <summary>

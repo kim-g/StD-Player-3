@@ -1,16 +1,7 @@
 using System;
 using System.Collections.Generic;
-using System.Linq;
-using System.Text;
-using System.Threading.Tasks;
 using System.Windows;
-using System.Windows.Controls;
-using System.Windows.Data;
-using System.Windows.Documents;
 using System.Windows.Input;
-using System.Windows.Media;
-using System.Windows.Media.Imaging;
-using System.Windows.Shapes;
 using Un4seen.Bass;
 using Un4seen.BassAsio;
 using SQLite;
@@ -26,9 +17,9 @@ namespace StD_Player_3
         Dictionary<string, int> BalanceDic = new Dictionary<string, int>() { { "left", -1 }, { "center", 0 }, { "right", 1 } };
         Dictionary<int, string> BalanceDicOut = new Dictionary<int, string>() { { -1, "left" }, { 0, "center" }, { 1, "right" } };
         StandartOption[] standartOptions = new StandartOption[3];
-        ASIO_Option[] ASIOOptions = new ASIO_Option[3];  
+        ASIO_Option[] ASIOOptions = new ASIO_Option[3];
         SQLiteConfig Config;
-        
+
         public SetupWindow()
         {
             InitializeComponent();
@@ -40,12 +31,21 @@ namespace StD_Player_3
             ASIOOptions[1] = ADesk2;
             ASIOOptions[2] = ADesk3;
 
-            ADesk1.OtherDesks[0] = ADesk2;
-            ADesk1.OtherDesks[1] = ADesk3;
-            ADesk2.OtherDesks[0] = ADesk1;
-            ADesk2.OtherDesks[1] = ADesk3;
-            ADesk3.OtherDesks[0] = ADesk1;
-            ADesk3.OtherDesks[1] = ADesk2;
+            if (ADesk1 != null && ADesk1.OtherDesks != null)
+            {
+                ADesk1.OtherDesks[0] = ADesk2;
+                ADesk1.OtherDesks[1] = ADesk3;
+            }
+            if (ADesk2 != null && ADesk2.OtherDesks != null)
+            {
+                ADesk2.OtherDesks[0] = ADesk1;
+                ADesk2.OtherDesks[1] = ADesk3;
+            }
+            if (ADesk3 != null && ADesk3.OtherDesks != null)
+            {
+                ADesk3.OtherDesks[0] = ADesk1;
+                ADesk3.OtherDesks[1] = ADesk2;
+            }
         }
 
         /// <summary>
@@ -55,12 +55,15 @@ namespace StD_Player_3
         /// <returns></returns>
         public static SetupResult Open(SQLiteConfig config)
         {
-            SetupWindow SW = new SetupWindow() { Config = config};
+            if (config == null) return null;
+
+            SetupWindow SW = new SetupWindow() { Config = config };
 
             List<AudioDevice> Standartdevices = new List<AudioDevice>();
             List<AudioDevice> ASIOdevices = new List<AudioDevice>();
 
-            switch (SW.Config.GetConfigValue($"Device_Type"))
+            SQLiteConfig cfg = SW.Config;
+            switch (cfg.GetConfigValue("Device_Type"))
             {
                 case "Standart":
                     SW.StandartRB.IsChecked = true;
@@ -70,74 +73,117 @@ namespace StD_Player_3
                     break;
                 default:
                     SW.StandartRB.IsChecked = true;
-                    SW.Config.SetConfigValue("Device_Type", "Standart");
+                    cfg.SetConfigValue("Device_Type", "Standart");
                     break;
             }
 
-            BASS_DEVICEINFO[] Cards = Bass.BASS_GetDeviceInfos();
-            for (int Card = 0; Card < Cards.Length; Card++)
+            try
             {
-                if (Cards[Card].id == null) continue;
-                AudioDevice device = new AudioDevice();
-                device.ID = Card;
-                device.Name = Cards[Card].name;
-                device.ADID = Cards[Card].id;
-                Standartdevices.Add(device);
+                BASS_DEVICEINFO[] Cards = Bass.BASS_GetDeviceInfos();
+                if (Cards != null)
+                {
+                    for (int Card = 0; Card < Cards.Length; Card++)
+                    {
+                        if (Cards[Card] == null || Cards[Card].id == null) continue;
+                        AudioDevice device = new AudioDevice();
+                        device.ID = Card;
+                        device.Name = Cards[Card].name ?? "";
+                        device.ADID = Cards[Card].id;
+                        Standartdevices.Add(device);
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine(ex);
             }
 
             foreach (StandartOption SO in SW.standartOptions)
             {
+                if (SO == null) continue;
                 SO.AudioDevices = Standartdevices;
-                SO.SetDevice(SW.Config.GetConfigValue($"Desk_{SO.Desk}_Sound_Card"));
-                string panVal = SW.Config.GetConfigValue($"Desk_{SO.Desk}_Pan");
-                SO.Balance = SW.BalanceDic.TryGetValue(panVal, out int bal) ? bal : 0;
+                SO.SetDevice(cfg.GetConfigValue($"Desk_{SO.Desk}_Sound_Card"));
+                string panVal = cfg.GetConfigValue($"Desk_{SO.Desk}_Pan");
+                int bal = 0;
+                if (panVal != null && SW.BalanceDic.TryGetValue(panVal, out bal))
+                    SO.Balance = bal;
+                else
+                    SO.Balance = 0;
             }
 
-            BASS_ASIO_DEVICEINFO[] ASIOCards = BassAsio.BASS_ASIO_GetDeviceInfos();
-            for (int Card = 0; Card < ASIOCards.Length; Card++)
+            try
             {
-                if (ASIOCards[Card].name == null) continue;
-                AudioDevice device = new AudioDevice();
-                device.ID = Card;
-                device.Name = ASIOCards[Card].name;
-                device.ADID = ASIOCards[Card].name;
-                ASIOdevices.Add(device);
+                BASS_ASIO_DEVICEINFO[] ASIOCards = BassAsio.BASS_ASIO_GetDeviceInfos();
+                if (ASIOCards != null)
+                {
+                    for (int Card = 0; Card < ASIOCards.Length; Card++)
+                    {
+                        if (ASIOCards[Card] == null || ASIOCards[Card].name == null) continue;
+                        AudioDevice device = new AudioDevice();
+                        device.ID = Card;
+                        device.Name = ASIOCards[Card].name;
+                        device.ADID = ASIOCards[Card].name;
+                        ASIOdevices.Add(device);
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine(ex);
             }
 
             foreach (ASIO_Option SO in SW.ASIOOptions)
             {
+                if (SO == null) continue;
                 SO.ASIOAudioDevices = ASIOdevices;
                 SO.StandartAudioDevices = Standartdevices;
-                SO.SetDevice(SW.Config.GetConfigValue($"Desk_{SO.Desk}_ASIO_Sound_Card"));
-                SO.SetDevice(SW.Config.GetConfigValue($"Desk_{SO.Desk}_ASIO_Output_Sound_Card"), false);
-                SO.Channels = SW.Config.GetConfigValueInt($"Desk_{SO.Desk}_Channels");
+                SO.SetDevice(cfg.GetConfigValue($"Desk_{SO.Desk}_ASIO_Sound_Card"), true);
+                SO.SetDevice(cfg.GetConfigValue($"Desk_{SO.Desk}_ASIO_Output_Sound_Card"), false);
+                SO.Channels = cfg.GetConfigValueInt($"Desk_{SO.Desk}_Channels");
             }
 
             if (SW.ShowDialog() == true)
             {
                 SW.Result = new SetupResult();
                 if (SW.StandartRB.IsChecked == true)
-                { 
+                {
                     SW.Result.Type = SoundType.Standart;
-                    SW.Config.SetConfigValue("Device_Type", "Standart");
-                    for (int i = 0; i < 3; i++)
+                    cfg.SetConfigValue("Device_Type", "Standart");
+                    for (int i = 0; i < SW.standartOptions.Length; i++)
                     {
-                        SW.Result.Desks[i] = SW.standartOptions[i].Options;
-                        SW.Config.SetConfigValue($"Desk_{SW.standartOptions[i].Desk}_Sound_Card", SW.standartOptions[i].Options.DeviceName);
-                        SW.Config.SetConfigValue($"Desk_{SW.standartOptions[i].Desk}_Pan", SW.BalanceDicOut[(SW.standartOptions[i].Options as DeskOptionsStandart).Balance]);
+                        StandartOption optControl = SW.standartOptions[i];
+                        if (optControl == null) continue;
+                        DeskOptions options = optControl.Options;
+                        SW.Result.Desks[i] = options;
+                        if (options == null) continue;
+
+                        cfg.SetConfigValue($"Desk_{optControl.Desk}_Sound_Card", options.DeviceName ?? string.Empty);
+                        DeskOptionsStandart so = options as DeskOptionsStandart;
+                        int bal = so != null ? so.Balance : 0;
+                        string balName;
+                        if (!SW.BalanceDicOut.TryGetValue(bal, out balName))
+                            balName = "center";
+                        cfg.SetConfigValue($"Desk_{optControl.Desk}_Pan", balName);
                     }
                     return SW.Result;
                 }
                 if (SW.ASIORB.IsChecked == true)
                 {
                     SW.Result.Type = SoundType.ASIO;
-                    SW.Config.SetConfigValue("Device_Type", "ASIO");
-                    for (int i = 0; i < 3; i++)
+                    cfg.SetConfigValue("Device_Type", "ASIO");
+                    for (int i = 0; i < SW.ASIOOptions.Length; i++)
                     {
-                        SW.Result.Desks[i] = SW.ASIOOptions[i].Options;
-                        SW.Config.SetConfigValue($"Desk_{SW.ASIOOptions[i].Desk}_ASIO_Sound_Card", SW.ASIOOptions[i].Options.DeviceName);
-                        SW.Config.SetConfigValue($"Desk_{SW.ASIOOptions[i].Desk}_ASIO_Output_Sound_Card", (SW.ASIOOptions[i].Options as DeskOptionsASIO).StandartDeviceName);
-                        SW.Config.SetConfigValue($"Desk_{SW.ASIOOptions[i].Desk}_Channels", SW.ASIOOptions[i].Channels);
+                        ASIO_Option optControl = SW.ASIOOptions[i];
+                        if (optControl == null) continue;
+                        DeskOptions options = optControl.Options;
+                        SW.Result.Desks[i] = options;
+                        if (options == null) continue;
+
+                        DeskOptionsASIO ao = options as DeskOptionsASIO;
+                        cfg.SetConfigValue($"Desk_{optControl.Desk}_ASIO_Sound_Card", options.DeviceName ?? string.Empty);
+                        cfg.SetConfigValue($"Desk_{optControl.Desk}_ASIO_Output_Sound_Card",
+                            ao != null ? (ao.StandartDeviceName ?? string.Empty) : string.Empty);
+                        cfg.SetConfigValue($"Desk_{optControl.Desk}_Channels", optControl.Channels);
                     }
                     return SW.Result;
                 }
@@ -163,14 +209,18 @@ namespace StD_Player_3
 
         private void StandartRB_Checked(object sender, RoutedEventArgs e)
         {
-            StandartParametersGrid.Visibility = Visibility.Visible;
-            ASIOParametersGrid.Visibility = Visibility.Collapsed;
+            if (StandartParametersGrid != null)
+                StandartParametersGrid.Visibility = Visibility.Visible;
+            if (ASIOParametersGrid != null)
+                ASIOParametersGrid.Visibility = Visibility.Collapsed;
         }
 
         private void ASIORB_Checked(object sender, RoutedEventArgs e)
         {
-            StandartParametersGrid.Visibility = Visibility.Collapsed;
-            ASIOParametersGrid.Visibility = Visibility.Visible;
+            if (StandartParametersGrid != null)
+                StandartParametersGrid.Visibility = Visibility.Collapsed;
+            if (ASIOParametersGrid != null)
+                ASIOParametersGrid.Visibility = Visibility.Visible;
         }
     }
 }

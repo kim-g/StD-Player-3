@@ -1,12 +1,15 @@
 ﻿using Extentions;
 using System;
-using System.Windows;
+using System.Collections.Generic;
 using Un4seen.Bass;
 
 namespace Sound
 {
     public class SoundChannel : SoundBase
     {
+        private static readonly object DeviceLock = new object();
+        private static readonly HashSet<int> _initializedDevices = new HashSet<int>();
+
         /// <summary>
         /// Инициализация звуковой карты в стандартном режиме.
         /// </summary>
@@ -16,7 +19,52 @@ namespace Sound
         public static void Initiate(int SoundCard = -1, int BitRate = 44100,
             BASSInit DeviceProperties = BASSInit.BASS_DEVICE_DEFAULT)
         {
-            Bass.BASS_Init(SoundCard, BitRate, DeviceProperties, IntPtr.Zero);
+            lock (DeviceLock)
+            {
+                try
+                {
+                    bool initialized = Bass.BASS_Init(SoundCard, BitRate, DeviceProperties, IntPtr.Zero);
+                    if (!initialized && Bass.BASS_ErrorGetCode() != BASSError.BASS_ERROR_ALREADY)
+                        return;
+
+                    int deviceNumber = SoundCard >= 0 ? SoundCard : Bass.BASS_GetDevice();
+                    if (deviceNumber >= 0)
+                    {
+                        _initializedDevices.Add(deviceNumber);
+                        Bass.BASS_SetDevice(deviceNumber);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    System.Diagnostics.Debug.WriteLine(ex);
+                }
+            }
+        }
+
+        /// <summary>
+        /// Освобождает все инициализированные устройства BASS один раз.
+        /// </summary>
+        public static void FreeAll()
+        {
+            lock (DeviceLock)
+            {
+                int[] devices = new int[_initializedDevices.Count];
+                _initializedDevices.CopyTo(devices);
+                _initializedDevices.Clear();
+
+                foreach (int dev in devices)
+                {
+                    try
+                    {
+                        Bass.BASS_SetDevice(dev);
+                        Bass.BASS_Free();
+                    }
+                    catch (Exception ex)
+                    {
+                        System.Diagnostics.Debug.WriteLine(ex);
+                    }
+                }
+            }
         }
 
         /// <summary>
@@ -36,6 +84,7 @@ namespace Sound
         /// <returns></returns>
         protected override long GetPosition()
         {
+            if (Channel == 0) return 0;
             return Bass.BASS_ChannelGetPosition(Channel);
         }
 
@@ -46,6 +95,7 @@ namespace Sound
         /// <param name="NewPosition">Новоя позиция</param>
         protected override void SetPosition(long NewPosition)
         {
+            if (Channel == 0) return;
             Bass.BASS_ChannelSetPosition(Channel, NewPosition);
         }
 
@@ -56,11 +106,30 @@ namespace Sound
         /// <returns></returns>
         protected override bool SetDevice(int device)
         {
-            if (device == -1) return true;
-            if (Bass.BASS_SetDevice(device))
-                return true;
-            MessageBox.Show(Bass.BASS_ErrorGetCode().ToString());
-            return false;
+            int target = device;
+            if (target < 0)
+            {
+                lock (DeviceLock)
+                {
+                    int lowest = -1;
+                    foreach (int dev in _initializedDevices)
+                    {
+                        if (lowest < 0 || dev < lowest) lowest = dev;
+                    }
+                    if (lowest < 0) return true;
+                    target = lowest;
+                }
+            }
+
+            try
+            {
+                return Bass.BASS_SetDevice(target);
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine(ex);
+                return false;
+            }
         }
 
         /// <summary>
@@ -69,7 +138,9 @@ namespace Sound
         /// <returns></returns>
         protected override long GetLength()
         {
-            return Bass.BASS_ChannelGetLength(Channel);
+            if (Channel == 0) return 0;
+            long length = Bass.BASS_ChannelGetLength(Channel);
+            return length > 0 ? length : 0;
         }
 
         /// <summary>
@@ -78,6 +149,7 @@ namespace Sound
         /// <returns></returns>
         protected override bool ChannelPlay(int Channel, bool repeate)
         {
+            if (Channel == 0) return false;
             return Bass.BASS_ChannelPlay(Channel, repeate);
         }
 
@@ -87,6 +159,7 @@ namespace Sound
         /// <returns></returns>
         protected override bool ChannelPause(int Channele)
         {
+            if (Channel == 0) return false;
             return Bass.BASS_ChannelPause(Channel);
         }
 
@@ -96,6 +169,7 @@ namespace Sound
         /// <returns></returns>
         protected override bool ChannelStop(int Channel)
         {
+            if (Channel == 0) return true;
             return Bass.BASS_ChannelStop(Channel);
         }
 
@@ -105,8 +179,9 @@ namespace Sound
         /// <param name="volume">Громкость</param>
         public override void SetVolume(int volume)
         {
-            Volume = volume;
-            Bass.BASS_SetVolume(Volume / 100f);
+            Volume = ClampVolume(volume);
+            if (Channel != 0)
+                Bass.BASS_ChannelSetAttribute(Channel, BASSAttribute.BASS_ATTRIB_VOL, Volume / 100f);
         }
 
         public override void ConnectToSoundProtocol()
@@ -116,16 +191,20 @@ namespace Sound
 
         public override int[] Levels()
         {
-            int CommonLevels = Bass.BASS_ChannelGetLevel(Channel);
-            int[] levels = new int[2];
-            levels[1] = CommonLevels.HighWord();
-            levels[0] = CommonLevels.LowWord();
+            int[] levels = new int[2] { 0, 0 };
+            if (Channel == 0) return levels;
+
+            int commonLevels = Bass.BASS_ChannelGetLevel(Channel);
+            if (commonLevels < 0) return levels;
+
+            levels[0] = commonLevels.LowWord();
+            levels[1] = commonLevels.HighWord();
             return levels;
         }
 
         public override void Free()
         {
-            Bass.BASS_Free();
+            Close();
         }
 
         /// <summary>
@@ -134,8 +213,11 @@ namespace Sound
         /// <param name="balance"></param>
         public override void SetBalance(int balance)
         {
+            if (balance < -1) balance = -1;
+            if (balance > 1) balance = 1;
             Balance = balance;
-            Bass.BASS_ChannelSetAttribute(Channel, BASSAttribute.BASS_ATTRIB_PAN, Balance);
+            if (Channel != 0)
+                Bass.BASS_ChannelSetAttribute(Channel, BASSAttribute.BASS_ATTRIB_PAN, (float)Balance);
         }
     }
 
