@@ -22,10 +22,27 @@ namespace StD_Player_3
             Owner = DialogParentWindow;
         }
 
+        /// <summary>
+        /// Возвращает директорию со спектаклями из конфига или папку Music рядом с программой.
+        /// </summary>
+        internal static string ResolveMusicDirectory(string ConfiguredDir)
+        {
+            if (!string.IsNullOrWhiteSpace(ConfiguredDir))
+                return ConfiguredDir;
+
+            string baseDir = AppDomain.CurrentDomain.BaseDirectory;
+            if (string.IsNullOrWhiteSpace(baseDir))
+                baseDir = Environment.CurrentDirectory;
+            if (string.IsNullOrWhiteSpace(baseDir))
+                return "Music";
+
+            return System.IO.Path.Combine(baseDir, "Music");
+        }
+
         public static string Open(Window ParentWindow, string FilesDir)
         {
             OpenSpectacle OS = new OpenSpectacle(ParentWindow);
-            string dir = FilesDir ?? string.Empty;
+            string dir = ResolveMusicDirectory(FilesDir);
 
             bool dirReady = false;
             try

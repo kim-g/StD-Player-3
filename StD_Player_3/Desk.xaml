@@ -6,7 +6,8 @@
              mc:Ignorable="d"
              d:DesignHeight="794" d:DesignWidth="580"
              Background="Transparent">
-    <Viewbox Stretch="Fill">
+    <Viewbox x:Name="DeskViewbox" Stretch="Fill"
+             HorizontalAlignment="Stretch" VerticalAlignment="Stretch">
         <Grid x:Name="DeskGrid" Width="580" Height="794" Background="Transparent">
             <Grid.RowDefinitions>
                 <RowDefinition Height="230"/>

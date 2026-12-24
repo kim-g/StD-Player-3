@@ -27,6 +27,7 @@ namespace StD_Player_3
         private const int ListElementsToShow = 9; // Сколько элементов в списке показывать до и после текущего
         private const int ListHeight = 25; // Высота элемента
         private const int ListHeightMargin = 6; // Сдвиг элемента сверху
+        private const double DeskModelHeight = 794.0; // Модельная высота деки (масштабируется по вертикали)
         private bool PositionTrackShow = false; // Показывать в треке Label и позицию к мышке
         private string PositionTrackLabel = "";
         private double MouseX;
@@ -47,6 +48,34 @@ namespace StD_Player_3
         public Desk()
         {
             InitializeComponent();
+        }
+
+        protected override void OnRenderSizeChanged(SizeChangedInfo sizeInfo)
+        {
+            base.OnRenderSizeChanged(sizeInfo);
+            UpdateDeskHorizontalStretch();
+        }
+
+        /// <summary>
+        /// Масштаб деки определяется по вертикали (как в исходной версии).
+        /// Ширина модели пересчитывается так, чтобы после масштабирования Viewbox
+        /// дека заполняла доступную ширину без растягивания шрифтов и элементов по горизонтали.
+        /// </summary>
+        private void UpdateDeskHorizontalStretch()
+        {
+            double width = ActualWidth;
+            double height = ActualHeight;
+            if (width <= 0 || height <= 0 ||
+                double.IsNaN(width) || double.IsNaN(height) ||
+                double.IsInfinity(width) || double.IsInfinity(height))
+                return;
+
+            double modelWidth = width * DeskModelHeight / height;
+            if (modelWidth <= 0 || double.IsNaN(modelWidth) || double.IsInfinity(modelWidth))
+                return;
+
+            if (Math.Abs(DeskGrid.Width - modelWidth) > 0.01)
+                DeskGrid.Width = modelWidth;
         }
 
         /// <summary>
@@ -142,6 +171,7 @@ namespace StD_Player_3
             Sound.SetBalance(balance);
             Sound.SetVolume(volume);
 
+            UpdateDeskHorizontalStretch();
             UpdateTrackSelectionVisuals();
             UpdateList();
             UpdateVisualElements();

@@ -126,7 +126,7 @@ namespace StD_Player_3
                 return;
             }
 
-            string musicDir = Config.GetConfigValue("MusicDir") ?? "";
+            string musicDir = OpenSpectacle.ResolveMusicDirectory(Config.GetConfigValue("MusicDir"));
             string dbPath;
             try
             {
@@ -384,9 +384,9 @@ namespace StD_Player_3
         private async void button_Click_4(object sender, RoutedEventArgs e)
         {
             if (_loadInProgress) return;
-            string LoadSp = OpenSpectacle.Open(this, Config.GetConfigValue("MusicDir"));
+            string musicDir = OpenSpectacle.ResolveMusicDirectory(Config.GetConfigValue("MusicDir"));
+            string LoadSp = OpenSpectacle.Open(this, musicDir);
             if (LoadSp == null) return;
-            string musicDir = Config.GetConfigValue("MusicDir") ?? "";
             string fullPath = System.IO.Path.Combine(musicDir, LoadSp);
             if (!File.Exists(fullPath))
             {
