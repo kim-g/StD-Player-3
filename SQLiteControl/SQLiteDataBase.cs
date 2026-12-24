@@ -55,9 +55,11 @@ namespace SQLite
 
             try
             {
+                try { Command?.Dispose(); } catch { }
+                try { Connection?.Dispose(); } catch { }
                 Connection = new SQLiteConnection("Data Source=" + dbFileName + ";Version=3;");
                 Connection.Open();
-                Command.Connection = Connection;
+                Command = new SQLiteCommand { Connection = Connection };
             }
             catch (SQLiteException ex)
             {
@@ -74,9 +76,11 @@ namespace SQLite
 
             try
             {
+                try { Command?.Dispose(); } catch { }
+                try { Connection?.Dispose(); } catch { }
                 Connection = new SQLiteConnection("Data Source=" + dbFileName + ";Version=3;");
                 Connection.Open();
-                Command.Connection = Connection;
+                Command = new SQLiteCommand { Connection = Connection };
 
                 Command.CommandText = Query;
                 Command.ExecuteNonQuery();
@@ -98,7 +102,7 @@ namespace SQLite
         {
             DataTable dTable = new DataTable();
 
-            if (Connection.State != ConnectionState.Open)
+            if (Connection == null || Connection.State != ConnectionState.Open)
             {
                 ErrorMsg = "Open Database";
                 return null;
@@ -112,6 +116,7 @@ namespace SQLite
             catch (SQLiteException ex)
             {
                 ErrorMsg = ex.Message;
+                dTable.Dispose();
                 return null;
             }
 
@@ -126,27 +131,34 @@ namespace SQLite
         /// <returns></returns>
         public int GetCount(string Table, string Where = null)
         {
-            DataTable dTable = new DataTable();
-
-            if (Connection.State != ConnectionState.Open)
+            using (DataTable dTable = new DataTable())
             {
-                ErrorMsg = "Open Database";
-                return 0;
-            }
+                if (Connection == null || Connection.State != ConnectionState.Open)
+                {
+                    ErrorMsg = "Open Database";
+                    return 0;
+                }
 
-            try
-            {
-                string Query = Where == null ? "SELECT COUNT() AS 'C' FROM `" + Table + ";" : "SELECT COUNT() AS 'C' FROM `" + Table + "` WHERE " + Where + ";";
-                using (SQLiteDataAdapter adapter = new SQLiteDataAdapter(Query, Connection))
-                    adapter.Fill(dTable);
-            }
-            catch (SQLiteException ex)
-            {
-                ErrorMsg = ex.Message;
-                return 0;
-            }
+                try
+                {
+                    string Query = Where == null
+                        ? "SELECT COUNT() AS 'C' FROM `" + Table + "`;"
+                        : "SELECT COUNT() AS 'C' FROM `" + Table + "` WHERE " + Where + ";";
+                    using (SQLiteDataAdapter adapter = new SQLiteDataAdapter(Query, Connection))
+                        adapter.Fill(dTable);
+                }
+                catch (SQLiteException ex)
+                {
+                    ErrorMsg = ex.Message;
+                    return 0;
+                }
 
-            return Convert.ToInt32(dTable.Rows[0].ItemArray[0].ToString());
+                if (dTable.Rows.Count == 0 || dTable.Rows[0].ItemArray.Length == 0)
+                    return 0;
+                object value = dTable.Rows[0].ItemArray[0];
+                if (value == null || value == DBNull.Value) return 0;
+                return Convert.ToInt32(value);
+            }
         }
 
         /// <summary>
@@ -156,7 +168,7 @@ namespace SQLite
         /// <returns></returns>
         public bool Execute(string Query)
         {
-            if (Connection.State != ConnectionState.Open)
+            if (Connection == null || Connection.State != ConnectionState.Open || Command == null)
             {
                 ErrorMsg = "Open connection with database";
                 return false;
@@ -164,6 +176,7 @@ namespace SQLite
 
             try
             {
+                Command.Parameters.Clear();
                 Command.CommandText = Query;
                 Command.ExecuteNonQuery();
             }
@@ -183,24 +196,34 @@ namespace SQLite
         /// <returns></returns>
         public bool ExecuteBLOB(string Query, Stream BLOB)
         {
-            if (Connection.State != ConnectionState.Open)
+            if (Connection == null || Connection.State != ConnectionState.Open || Command == null)
             {
                 ErrorMsg = "Open connection with database";
                 return false;
             }
+            if (BLOB == null) return false;
 
             try
             {
+                byte[] byteBLOB;
+                using (MemoryStream buffer = new MemoryStream())
+                {
+                    if (BLOB.CanSeek) BLOB.Position = 0;
+                    BLOB.CopyTo(buffer);
+                    byteBLOB = buffer.ToArray();
+                }
+
+                Command.Parameters.Clear();
                 Command.CommandText = Query;
-                byte[] byteBLOB = new byte[BLOB.Length];
-                BLOB.Position = 0;
-                BLOB.Read(byteBLOB, 0, Convert.ToInt32(BLOB.Length));
-                Command.Parameters.Add("@BLOB", DbType.Binary, byteBLOB.Length).Value = byteBLOB;
+                SQLiteParameter parameter = Command.Parameters.Add("@BLOB", DbType.Binary, byteBLOB.Length);
+                parameter.Value = byteBLOB;
                 Command.ExecuteNonQuery();
+                Command.Parameters.Clear();
             }
             catch (SQLiteException ex)
             {
                 ErrorMsg = ex.Message;
+                try { Command?.Parameters.Clear(); } catch { }
                 return false;
             }
             return true;
@@ -208,15 +231,15 @@ namespace SQLite
 
         public long LastID
         {
-            get { return Connection.LastInsertRowId; }
+            get { return Connection != null ? Connection.LastInsertRowId : 0; }
         }
 
         public void Dispose()
         {
-            Connection.Dispose();
-            Command.Dispose();
-            Connection = null;
+            try { Command?.Dispose(); } catch { }
+            try { Connection?.Dispose(); } catch { }
             Command = null;
+            Connection = null;
             dbFileName = null;
             ErrorMsg = null;
         }
@@ -243,31 +266,37 @@ namespace SQLite
 
         //Работа с конфигом, получение значения
 
+        private static string EscapeSql(string value)
+        {
+            return (value ?? "").Replace("'", "''");
+        }
+
+        private string GetConfigRaw(string name)
+        {
+            using (DataTable Conf = ReadTable("SELECT `value` FROM `config` WHERE `name`='" + EscapeSql(name) + "' LIMIT 1"))
+            {
+                if (Conf == null || Conf.Rows.Count == 0) return "";
+                object value = Conf.Rows[0].ItemArray.Length > 0 ? Conf.Rows[0].ItemArray[0] : null;
+                if (value == null || value == DBNull.Value) return "";
+                return value.ToString();
+            }
+        }
+
         public string GetConfigValue(string name)
         {
-            using (DataTable Conf = ReadTable("SELECT `value` FROM `config` WHERE `name`='" + name + "' LIMIT 1"))
-            {
-                if (Conf.Rows.Count == 0) return "";
-                return Conf.Rows[0].ItemArray[0].ToString();
-            }
+            return GetConfigRaw(name);
         }
 
         public int GetConfigValueInt(string name)
         {
-            using (DataTable Conf = ReadTable("SELECT `value` FROM `config` WHERE `name`='" + name + "' LIMIT 1"))
-            {
-                if (Conf.Rows.Count == 0) return 0;
-                return Convert.ToInt32(Conf.Rows[0].ItemArray[0].ToString());
-            }
+            int result;
+            return int.TryParse(GetConfigRaw(name), out result) ? result : 0;
         }
 
         public bool GetConfigValueBool(string name)
         {
-            using (DataTable Conf = ReadTable("SELECT `value` FROM `config` WHERE `name`='" + name + "' LIMIT 1"))
-            {
-                if (Conf.Rows.Count == 0) return false;
-                return Conf.Rows[0].ItemArray[0].ToString() == "1";
-            }
+            string value = GetConfigRaw(name);
+            return value == "1" || string.Equals(value, "true", StringComparison.OrdinalIgnoreCase);
         }
 
 
@@ -275,27 +304,31 @@ namespace SQLite
 
         public bool SetConfigValue(string name, string value)
         {
-            if (GetCount("config", "`name`='" + name + "'") > 0)
-                return Execute("UPDATE `config` SET `value`='" + value + "' WHERE `name`='" + name + "';");
+            string safeName = EscapeSql(name);
+            string safeValue = EscapeSql(value);
+            if (GetCount("config", "`name`='" + safeName + "'") > 0)
+                return Execute("UPDATE `config` SET `value`='" + safeValue + "' WHERE `name`='" + safeName + "';");
             else
-                return Execute("INSERT INTO `config` (`name`, `value`) VALUES ('" + name + "','" + value + "');");
+                return Execute("INSERT INTO `config` (`name`, `value`) VALUES ('" + safeName + "','" + safeValue + "');");
         }
 
         public bool SetConfigValue(string name, int value)
         {
-            if (GetCount("config", "`name`='" + name + "'") > 0)
-                return Execute("UPDATE `config` SET `value`='" + value.ToString() + "' WHERE `name`='" + name + "'");
+            string safeName = EscapeSql(name);
+            if (GetCount("config", "`name`='" + safeName + "'") > 0)
+                return Execute("UPDATE `config` SET `value`='" + value.ToString() + "' WHERE `name`='" + safeName + "'");
             else
-                return Execute("INSERT INTO `config` (`name`, `value`) VALUES ('" + name + "','" + value.ToString() + "');");
+                return Execute("INSERT INTO `config` (`name`, `value`) VALUES ('" + safeName + "','" + value.ToString() + "');");
         }
 
         public bool SetConfigValue(string name, bool value)
         {
             string val = value ? "1" : "0";
-            if (GetCount("config", "`name`='" + name + "'") > 0)
-                return Execute("UPDATE `config` SET `value`='" + val + "' WHERE `name`='" + name + "'");
+            string safeName = EscapeSql(name);
+            if (GetCount("config", "`name`='" + safeName + "'") > 0)
+                return Execute("UPDATE `config` SET `value`='" + val + "' WHERE `name`='" + safeName + "'");
             else
-                return Execute("INSERT INTO `config` (`name`, `value`) VALUES ('" + name + "','" + val + "');");
+                return Execute("INSERT INTO `config` (`name`, `value`) VALUES ('" + safeName + "','" + val + "');");
         }
     }
 
@@ -314,23 +347,20 @@ namespace SQLite
         {
             if (Lang == null) Lang = "ru";
 
+            SQLiteLanguage NewConf = new SQLiteLanguage(FileName) { Language = Lang.Length == 0 ? "ru" : Lang };
+            if (Lang.Length == 0) Lang = "ru";
+
+            bool opened;
             if (File.Exists(FileName))
-                using (SQLiteLanguage NewConf = new SQLiteLanguage(FileName){ Language = Lang })
-                {
-                    if (NewConf.OpenDB())
-                        return NewConf;
-                    else
-                        return null;
-                }
+                opened = NewConf.OpenDB();
             else
-                using (SQLiteLanguage NewConf = new SQLiteLanguage(FileName)
-                    { Language = Lang.Length == 0 ? "ru" : Lang })
-                {
-                    if (NewConf.CreateDB("CREATE TABLE `texts` (`id` INTEGER PRIMARY KEY AUTOINCREMENT, `class` TEXT NOT NULL, `name` TEXT NOT NULL, `text_" + Lang + "` TEXT); "))
-                        return NewConf;
-                    else
-                        return null;
-                }
+                opened = NewConf.CreateDB("CREATE TABLE `texts` (`id` INTEGER PRIMARY KEY AUTOINCREMENT, `class` TEXT NOT NULL, `name` TEXT NOT NULL, `text_" + Lang + "` TEXT); ");
+
+            if (opened)
+                return NewConf;
+
+            NewConf.Dispose();
+            return null;
         }
 
         public void AddLanguage(string LanguageName)
@@ -340,8 +370,14 @@ namespace SQLite
 
         public string GetText(string Class, string TextName)
         {
-            using (DataTable Conf = ReadTable("SELECT `text_" + Language + "` AS 'text' FROM `texts` WHERE `class`='" + Class + "' AND `name`='" + TextName + "' LIMIT 1"))
-                return Conf == null ? "ERROR" : Conf.Rows[0].ItemArray[Conf.Columns.IndexOf("text")].ToString();
+            using (DataTable Conf = ReadTable("SELECT `text_" + Language + "` AS 'text' FROM `texts` WHERE `class`='" + (Class ?? "").Replace("'", "''") + "' AND `name`='" + (TextName ?? "").Replace("'", "''") + "' LIMIT 1"))
+            {
+                if (Conf == null) return "ERROR";
+                int index = Conf.Columns.IndexOf("text");
+                if (Conf.Rows.Count == 0 || index < 0) return "ERROR";
+                object value = Conf.Rows[0].ItemArray[index];
+                return value == null || value == DBNull.Value ? "" : value.ToString();
+            }
         }
     }
 }

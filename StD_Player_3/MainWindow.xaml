@@ -3,6 +3,7 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
         xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+        xmlns:local="clr-namespace:StD_Player_3"
         x:Class="StD_Player_3.MainWindow"
         mc:Ignorable="d"
         Title="MainWindow" Height="356.41" Width="949.423" WindowStyle="None" ResizeMode="NoResize" WindowStartupLocation="CenterScreen" KeyDown="Window_KeyDown" Background="White" Loaded="Window_Loaded" Closing="Window_Closing">
@@ -27,9 +28,9 @@
                 <ColumnDefinition/>
                 <ColumnDefinition/>
             </Grid.ColumnDefinitions>
-            <Grid Grid.Column="0" Grid.ColumnSpan="2" x:Name="Desk1" />
-            <Grid Grid.Column="2" Grid.ColumnSpan="2" x:Name="Desk2"/>
-            <Grid Grid.Column="4" Grid.ColumnSpan="2" x:Name="Desk3"/>
+            <local:Desk Grid.Column="0" Grid.ColumnSpan="2" x:Name="Desk1" />
+            <local:Desk Grid.Column="2" Grid.ColumnSpan="2" x:Name="Desk2"/>
+            <local:Desk Grid.Column="4" Grid.ColumnSpan="2" x:Name="Desk3"/>
         </Grid>
         <Grid Grid.Column="0" Grid.Row="2" x:Name="BottomPanel" Margin="0,0,0,0">
             <Grid.ColumnDefinitions>

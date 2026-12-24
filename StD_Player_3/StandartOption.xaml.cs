@@ -45,7 +45,7 @@ namespace StD_Player_3
             get => _audioDevices;
             set
             {
-                _audioDevices = value;
+                _audioDevices = value ?? new List<AudioDevice>();
                 CardCB.ItemsSource = _audioDevices;
             }
         }
@@ -95,8 +95,9 @@ namespace StD_Player_3
             get
             {
                 DeskOptionsStandart DO = new DeskOptionsStandart();
-                DO.DeviceID = (CardCB.SelectedItem as AudioDevice).ID;
-                DO.DeviceName = (CardCB.SelectedItem as AudioDevice).ADID;
+                AudioDevice dev = CardCB.SelectedItem as AudioDevice;
+                DO.DeviceID = dev != null ? dev.ID : 0;
+                DO.DeviceName = dev != null && dev.ADID != null ? dev.ADID : string.Empty;
                 DO.Balance = Balance;
                 return DO;
             }
@@ -113,9 +114,22 @@ namespace StD_Player_3
         /// <param name="VEN"></param>
         public void SetDevice(string VEN)
         {
-            foreach (AudioDevice device in AudioDevices)
-                if (device.ADID == VEN)
-                    CardCB.SelectedItem = device;
+            List<AudioDevice> devices = _audioDevices ?? new List<AudioDevice>();
+            bool found = false;
+            if (!string.IsNullOrEmpty(VEN))
+            {
+                foreach (AudioDevice device in devices)
+                {
+                    if (device != null && device.ADID == VEN)
+                    {
+                        CardCB.SelectedItem = device;
+                        found = true;
+                        break;
+                    }
+                }
+            }
+            if (!found && devices.Count > 0)
+                CardCB.SelectedIndex = 0;
         }
     }
 }

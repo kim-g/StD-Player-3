@@ -41,7 +41,10 @@ namespace StD_Player_3
         public int[] GetChannels()
         {
             List<int> channels = new List<int>();
-            for (int i = 0; i < ChannelsNumber; i++)
+            if (OutputChannels == null) return channels.ToArray();
+
+            int limit = Math.Min(OutputChannels.Length, Math.Min((int)ChannelsNumber, 32));
+            for (int i = 0; i < limit; i++)
                 if (OutputChannels[i])
                     channels.Add(i);
             return channels.ToArray();
@@ -53,10 +56,14 @@ namespace StD_Player_3
         /// <returns></returns>        
         public int ChannelsToInt()
         {
-            int Result = 0;
-            for (int i = 0; i < ChannelsNumber; i++)
-                Result += OutputChannels[i] ? (int)Math.Pow(2, i) : 0;
-            return Result;
+            if (OutputChannels == null) return 0;
+
+            int result = 0;
+            int limit = Math.Min(OutputChannels.Length, Math.Min((int)ChannelsNumber, 32));
+            for (int i = 0; i < limit; i++)
+                if (OutputChannels[i])
+                    result |= 1 << i;
+            return result;
         }
     }
 }

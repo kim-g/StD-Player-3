@@ -2,24 +2,17 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
-using System.Text;
-using System.Threading;
+using System.Reflection;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
-using System.Windows.Data;
-using System.Windows.Documents;
 using System.Windows.Input;
 using System.Windows.Media;
-using System.Windows.Media.Imaging;
-using System.Windows.Navigation;
 using System.Windows.Shapes;
 using System.Windows.Threading;
 using Un4seen.Bass;
 using Un4seen.BassAsio;
-using Extentions;
 using SQLite;
-using System.Reflection;
 
 namespace StD_Player_3
 {
@@ -33,6 +26,8 @@ namespace StD_Player_3
         private DispatcherTimer LevelsTimer;
         private DispatcherTimer TimeTimer;
         private bool Loading = true;
+        private bool _loadInProgress = false;
+        private bool _audioShutdownDone = false;
         public SQLiteConfig Config = new SQLiteConfig("Config.db");
         protected double Scale;
         public static LinearGradientBrush LevelsO;
@@ -47,17 +42,16 @@ namespace StD_Player_3
         {
             get
             {
-                if (Channels[2].TracksCount == 0)
-                {
-                    if (Channels[1].TracksCount == 0)
-                        return 1;
+                if (Channels == null) return 1;
+                if (Channels.Length > 2 && Channels[2] != null && Channels[2].TracksCount > 0)
+                    return 3;
+                if (Channels.Length > 1 && Channels[1] != null && Channels[1].TracksCount > 0)
                     return 2;
-                }
-                return 3;
+                return 1;
             }
         }
 
-        protected string Theme 
+        protected string Theme
         {
             get => Config.GetConfigValue("Theme");
             set => Config.SetConfigValue("Theme", value);
@@ -66,7 +60,7 @@ namespace StD_Player_3
         public MainWindow()
         {
             Application.Current.Resources.MergedDictionaries.Clear();
-            if (Theme == "")
+            if (string.IsNullOrEmpty(Theme))
                 Theme = "light";
             Application.Current.Resources.MergedDictionaries.Add(
                 new ResourceDictionary() { Source = new Uri($"pack://application:,,,/{Theme}.xaml") });
@@ -93,14 +87,12 @@ namespace StD_Player_3
             TimeTimer.Interval = new TimeSpan(0, 0, 0, 0, 500);
             TimeTimer.Start();
 
-            Scale = (Height - 1) / 984.0;// *0.99; // Масштаб относительно модельного 1024 - панель задач
-
-
-
+            Scale = (Height - 1) / 984.0;
         }
 
         private void LevelsTimerTick(object sender, EventArgs e)
         {
+            if (Channels == null) return;
             foreach (Desk Channel in Channels)
                 Channel?.SetLevels();
         }
@@ -108,8 +100,6 @@ namespace StD_Player_3
         /// <summary>
         /// Масштабирование значения
         /// </summary>
-        /// <param name="Value">Значеие модельной позиции для масштабирования</param>
-        /// <returns></returns>
         private int ScaleTo(int Value)
         {
             return Convert.ToInt32(Value * Scale);
@@ -118,38 +108,67 @@ namespace StD_Player_3
         /// <summary>
         /// Масштабирование значения
         /// </summary>
-        /// <param name="Value">Значеие модельной позиции для масштабирования</param>
-        /// <returns></returns>
         private double ScaleTo(double Value)
         {
-            if (Value == double.NaN)
+            if (double.IsNaN(Value))
                 return double.NaN;
             return Value * Scale;
         }
 
         private async Task LoadMusicAsync(string MusicDBFileName)
         {
+            if (_loadInProgress) return;
+
             if (string.IsNullOrWhiteSpace(MusicDBFileName))
             {
                 Loading = false;
+                UpdateDeskLayout();
                 return;
             }
 
-            string dbPath = System.IO.Path.GetFullPath(System.IO.Path.Combine(
-                Config.GetConfigValue("MusicDir"),
-                System.IO.Path.ChangeExtension(MusicDBFileName, ".sdb")));
+            string musicDir = OpenSpectacle.ResolveMusicDirectory(Config.GetConfigValue("MusicDir"));
+            string dbPath;
+            try
+            {
+                dbPath = System.IO.Path.GetFullPath(System.IO.Path.Combine(
+                    musicDir,
+                    System.IO.Path.ChangeExtension(MusicDBFileName, ".sdb")));
+            }
+            catch (Exception ex)
+            {
+                Loading = false;
+                SpNameLabel.Content = "Ошибка загрузки спектакля";
+                MessageBox.Show(this, "Некорректный путь к файлу спектакля:\n" + ex.Message,
+                    "Ошибка загрузки", MessageBoxButton.OK, MessageBoxImage.Error);
+                return;
+            }
 
             if (!File.Exists(dbPath))
             {
                 Loading = false;
+                SpNameLabel.Content = "Файл спектакля не найден";
+                MessageBox.Show(this, "Файл спектакля не найден:\n" + dbPath,
+                    "Ошибка загрузки", MessageBoxButton.OK, MessageBoxImage.Error);
                 return;
             }
 
+            _loadInProgress = true;
+            Loading = true;
+
+            // Оверлей создаётся синхронно до начала любой блокирующей работы
             Grid LoadGrid = new Grid();
             Panel.SetZIndex(LoadGrid, 999);
+            LoadGrid.Background = Brushes.Transparent;
             Rectangle LoadRect = new Rectangle() { Margin = new Thickness(0) };
             LoadRect.SetResourceReference(Rectangle.FillProperty, "LoadingBackground");
             LoadGrid.Children.Add(LoadRect);
+
+            StackPanel LoadPanel = new StackPanel()
+            {
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+
             Label LoadLabel = new Label()
             {
                 Margin = new Thickness(0),
@@ -160,59 +179,125 @@ namespace StD_Player_3
                 FontWeight = FontWeights.Bold,
             };
             LoadLabel.SetResourceReference(Label.ForegroundProperty, "Foreground");
+            LoadPanel.Children.Add(LoadLabel);
 
-            LoadGrid.Children.Add(LoadLabel);
+            Label LoadPercentLabel = new Label()
+            {
+                Margin = new Thickness(0),
+                HorizontalAlignment = HorizontalAlignment.Center,
+                Content = "0%",
+                FontSize = ScaleTo(36.0),
+                FontWeight = FontWeights.Bold,
+            };
+            LoadPercentLabel.SetResourceReference(Label.ForegroundProperty, "Foreground");
+            LoadPanel.Children.Add(LoadPercentLabel);
+
+            ProgressBar LoadProgressBar = new ProgressBar()
+            {
+                Width = ScaleTo(400.0),
+                Height = ScaleTo(24.0),
+                Minimum = 0,
+                Maximum = 100,
+                Value = 0,
+                Margin = new Thickness(0, ScaleTo(10.0), 0, 0)
+            };
+            LoadPanel.Children.Add(LoadProgressBar);
+
+            LoadGrid.Children.Add(LoadPanel);
             Grid.SetRow(LoadGrid, 0);
             Grid.SetRowSpan(LoadGrid, 3);
             MainGrid.Children.Add(LoadGrid);
 
-            Loading = true;
+            int currentProgress = -1;
+            Action<int> applyProgress = (int value) =>
+            {
+                if (value < 0) value = 0;
+                if (value > 100) value = 100;
+                if (value == currentProgress) return;
+                currentProgress = value;
+                LoadPercentLabel.Content = value.ToString() + "%";
+                LoadProgressBar.Value = value;
+            };
+            applyProgress(0);
+            IProgress<int> progress = new Progress<int>(applyProgress);
+
             try
             {
                 // Гарантируем, что WPF успеет отрисовать окно «Загрузка спектакля» до начала чтения БД
                 await Dispatcher.InvokeAsync(() => { }, DispatcherPriority.Render);
-                await Task.Yield();
 
                 var loaded = await Task.Run(() =>
                 {
-                    MusicDB mdb = new MusicDB(dbPath);
-                    string spName = mdb.Name;
-                    Dictionary<byte, List<MusicTrack>> desks = mdb.LoadAllDesks();
-                    return Tuple.Create(spName, desks);
+                    using (MusicDB mdb = new MusicDB(dbPath))
+                    {
+                        string spName = mdb.Name;
+                        progress.Report(5);
+                        Dictionary<byte, List<MusicTrack>> desks = mdb.LoadAllDesks(
+                            (done, total) =>
+                            {
+                                int pct = total > 0
+                                    ? 5 + (int)(80.0 * done / total)
+                                    : 85;
+                                progress.Report(pct);
+                            });
+                        return Tuple.Create(spName, desks);
+                    }
                 });
 
-                SpNameLabel.Content = loaded.Item1;
+                string spectacleName = loaded.Item1;
+                if (string.IsNullOrWhiteSpace(spectacleName))
+                    spectacleName = System.IO.Path.GetFileNameWithoutExtension(MusicDBFileName);
+                SpNameLabel.Content = spectacleName;
 
-                for (int i = 0; i < Channels.Length; i++)
+                Dictionary<byte, List<MusicTrack>> loadedDesks = loaded.Item2;
+                int deskCount = Channels != null ? Channels.Length : 0;
+                for (int i = 0; i < deskCount; i++)
                 {
-                    byte deskNum = Channels[i].DeskN;
-                    List<MusicTrack> tracks = loaded.Item2.TryGetValue(deskNum, out var list)
+                    Desk desk = Channels[i];
+                    if (desk == null) continue;
+
+                    List<MusicTrack> tracks = loadedDesks != null &&
+                        loadedDesks.TryGetValue(desk.DeskN, out List<MusicTrack> list)
                         ? list
                         : new List<MusicTrack>();
-                    Channels[i].LoadTrackList(tracks);
+                    desk.LoadTrackList(tracks);
+
+                    progress.Report(85 + (int)(15.0 * (i + 1) / Math.Max(1, deskCount)));
                     await Dispatcher.Yield(DispatcherPriority.Background);
                 }
 
                 UpdateDeskLayout();
+                applyProgress(100);
+                await Dispatcher.InvokeAsync(() => { }, DispatcherPriority.Render);
+            }
+            catch (Exception ex)
+            {
+                SpNameLabel.Content = "Ошибка загрузки спектакля";
+                MessageBox.Show(this, "Не удалось загрузить спектакль:\n" + ex.Message,
+                    "Ошибка загрузки", MessageBoxButton.OK, MessageBoxImage.Error);
             }
             finally
             {
                 MainGrid.Children.Remove(LoadGrid);
                 Loading = false;
+                _loadInProgress = false;
             }
         }
 
         private void UpdateDeskLayout()
         {
+            if (Channels == null) return;
             switch (DeskCount)
             {
                 case 1:
                     Grid.SetColumnSpan(Desk1, 6);
+                    Grid.SetColumn(Desk1, 0);
                     Desk2.Visibility = Visibility.Collapsed;
                     Desk3.Visibility = Visibility.Collapsed;
                     break;
                 case 2:
                     Grid.SetColumnSpan(Desk1, 3);
+                    Grid.SetColumn(Desk1, 0);
                     Grid.SetColumnSpan(Desk2, 3);
                     Grid.SetColumn(Desk2, 3);
                     Desk2.Visibility = Visibility.Visible;
@@ -220,9 +305,10 @@ namespace StD_Player_3
                     break;
                 case 3:
                     Grid.SetColumnSpan(Desk1, 2);
+                    Grid.SetColumn(Desk1, 0);
                     Grid.SetColumnSpan(Desk2, 2);
-                    Grid.SetColumnSpan(Desk3, 2);
                     Grid.SetColumn(Desk2, 2);
+                    Grid.SetColumnSpan(Desk3, 2);
                     Grid.SetColumn(Desk3, 4);
                     Desk2.Visibility = Visibility.Visible;
                     Desk3.Visibility = Visibility.Visible;
@@ -242,37 +328,81 @@ namespace StD_Player_3
 
         private void Update()
         {
-            if (Loading) return;
+            if (Loading || Channels == null) return;
             foreach (Desk Channel in Channels)
             {
+                if (Channel == null) continue;
                 Channel.UpdateVisualElements();
                 Channel.DrawFriq();
             }
         }
 
-        
+        private void ShutdownAudio()
+        {
+            if (_audioShutdownDone) return;
+            _audioShutdownDone = true;
+
+            if (Channels != null)
+            {
+                foreach (Desk D in Channels)
+                {
+                    try { D?.Sound?.Free(); }
+                    catch (Exception ex) { System.Diagnostics.Debug.WriteLine(ex); }
+                }
+            }
+
+            try
+            {
+                if (ST == SoundType.ASIO)
+                    Sound.ASIO_Channel.FreeAll();
+                else
+                    Sound.SoundChannel.FreeAll();
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine(ex);
+            }
+        }
+
         private void Button_Click_3(object sender, RoutedEventArgs e)
         {
             switch (Config.GetConfigValue("Close"))
             {
-                case "close": Bass.BASS_Free(); BassAsio.BASS_ASIO_Free(); Application.Current.Shutdown(); break;
-                case "shutdown": System.Diagnostics.Process.Start("shutdown", "/s /f /t 00"); break;
-                default: Bass.BASS_Free(); BassAsio.BASS_ASIO_Free(); Application.Current.Shutdown(); break;
+                case "shutdown":
+                    ShutdownAudio();
+                    System.Diagnostics.Process.Start("shutdown", "/s /f /t 00");
+                    Application.Current.Shutdown();
+                    break;
+                case "close":
+                default:
+                    ShutdownAudio();
+                    Application.Current.Shutdown();
+                    break;
             }
         }
 
         private async void button_Click_4(object sender, RoutedEventArgs e)
         {
-            string LoadSp = OpenSpectacle.Open(this, Config.GetConfigValue("MusicDir"));
+            if (_loadInProgress) return;
+            string musicDir = OpenSpectacle.ResolveMusicDirectory(Config.GetConfigValue("MusicDir"));
+            string LoadSp = OpenSpectacle.Open(this, musicDir);
             if (LoadSp == null) return;
+            string fullPath = System.IO.Path.Combine(musicDir, LoadSp);
+            if (!File.Exists(fullPath))
+            {
+                MessageBox.Show(this, "Файл спектакля не найден:\n" + fullPath,
+                    "Ошибка загрузки", MessageBoxButton.OK, MessageBoxImage.Error);
+                return;
+            }
             Config.SetConfigValue("file", LoadSp);
-            if (File.Exists(System.IO.Path.Combine(Config.GetConfigValue("MusicDir"), LoadSp)))
-                await LoadMusicAsync(LoadSp);
+            await LoadMusicAsync(LoadSp);
         }
 
         private void Window_KeyDown(object sender, KeyEventArgs e)
         {
-            if (Loading) return;
+            if (Loading || Channels == null) return;
+            if (Channels.Length < 3 || Channels[0] == null || Channels[1] == null ||
+                Channels[2] == null) return;
 
             switch (e.Key)
             {
@@ -321,12 +451,12 @@ namespace StD_Player_3
                     Application.Current.Resources.MergedDictionaries.Clear();
                     Application.Current.Resources.MergedDictionaries.Add(
                         new ResourceDictionary() { Source = new Uri($"pack://application:,,,/{Theme}.xaml") });
-                    LevelsO = (LinearGradientBrush)TryFindResource("LevelsOut");
-                    LevelsI = (LinearGradientBrush)TryFindResource("LevelsOutLight");
-                    LevelsO.EndPoint = new Point(0, ScaleTo(200.0));
-                    LevelsI.EndPoint = new Point(0, ScaleTo(200.0));
+                    LevelsO = TryFindResource("LevelsOut") as LinearGradientBrush;
+                    LevelsI = TryFindResource("LevelsOutLight") as LinearGradientBrush;
+                    if (LevelsO != null) LevelsO.EndPoint = new Point(0, ScaleTo(200.0));
+                    if (LevelsI != null) LevelsI.EndPoint = new Point(0, ScaleTo(200.0));
                     foreach (Desk Channel in Channels)
-                        Channel.SetLevels(LevelsI, LevelsO);
+                        Channel?.SetLevels(LevelsI, LevelsO);
                     break;
                 case Key.Add:
                     OptionsShow();
@@ -347,34 +477,50 @@ namespace StD_Player_3
             TimeLabel.FontSize = ScaleTo(48.0);
             SpNameLabel.FontSize = ScaleTo(60.0);
 
-            LevelsO = (LinearGradientBrush)TryFindResource("LevelsOut");
-            LevelsI = (LinearGradientBrush)TryFindResource("LevelsOutLight");
-            LevelsO.EndPoint = new Point(0, ScaleTo(200.0));
-            LevelsI.EndPoint = new Point(0, ScaleTo(200.0));
+            LevelsO = TryFindResource("LevelsOut") as LinearGradientBrush;
+            LevelsI = TryFindResource("LevelsOutLight") as LinearGradientBrush;
+            if (LevelsO != null) LevelsO.EndPoint = new Point(0, ScaleTo(200.0));
+            if (LevelsI != null) LevelsI.EndPoint = new Point(0, ScaleTo(200.0));
 
             string SoundTypeDB = Config.GetConfigValue("Device_Type");
-            switch(SoundTypeDB)
+            switch (SoundTypeDB)
             {
                 case "Standart": ST = SoundType.Standart; break;
                 case "ASIO": ST = SoundType.ASIO; break;
                 default: ST = SoundType.Standart; break;
             }
 
-            switch (ST)
+            try
             {
-                case SoundType.Standart:
-                    for (int i = 1; i < Bass.BASS_GetDeviceInfos().Length; i++)
-                        Sound.SoundChannel.Initiate(i);
-                    break;
-                case SoundType.ASIO:
-                    Sound.ASIO_Channel.InitiateAll();
-                    break;
+                switch (ST)
+                {
+                    case SoundType.Standart:
+                        BASS_DEVICEINFO[] bassDevices = Bass.BASS_GetDeviceInfos();
+                        if (bassDevices != null)
+                        {
+                            for (int i = 1; i < bassDevices.Length; i++)
+                                Sound.SoundChannel.Initiate(i);
+                        }
+                        break;
+                    case SoundType.ASIO:
+                        Sound.ASIO_Channel.InitiateAll();
+                        break;
+                }
             }
-            Channels = new Desk[3];
+            catch (Exception ex)
+            {
+                MessageBox.Show(this, "Ошибка инициализации звукового устройства:\n" + ex.Message,
+                    "Ошибка звука", MessageBoxButton.OK, MessageBoxImage.Error);
+            }
 
-            Channels[0] = new Desk(Desk1, GetPan(1), 100, 1, Scale, -1, ST);
-            Channels[1] = new Desk(Desk2, GetPan(2), 100, 2, Scale, -1, ST);
-            Channels[2] = new Desk(Desk3, GetPan(3), 100, 3, Scale, -1, ST);
+            Channels = new Desk[3];
+            Channels[0] = Desk1;
+            Channels[1] = Desk2;
+            Channels[2] = Desk3;
+
+            Channels[0].Initialize(GetPan(1), 100, 1, Scale, -1, ST);
+            Channels[1].Initialize(GetPan(2), 100, 2, Scale, -1, ST);
+            Channels[2].Initialize(GetPan(3), 100, 3, Scale, -1, ST);
 
             SetSoundCards(Channels);
 
@@ -384,26 +530,34 @@ namespace StD_Player_3
         /// <summary>
         /// Настройка звуковых карт для дек из конфига
         /// </summary>
-        /// <param name="SoundCards">Массив звуковых карт</param>
         public void SetSoundCards(Desk[] SoundCards)
         {
+            if (SoundCards == null) return;
+
             if (ST == SoundType.Standart)
             {
-                int[] Channels = new int[SoundCards.Length];
-                for (int i = 0; i < Channels.Length; i++)
-                    Channels[i] = -1;
+                int[] CardsForDesk = new int[SoundCards.Length];
+                for (int i = 0; i < CardsForDesk.Length; i++)
+                    CardsForDesk[i] = -1;
                 BASS_DEVICEINFO[] Cards = Bass.BASS_GetDeviceInfos();
-                for (int Card = 0; Card < Cards.Length; Card++)
+                if (Cards != null)
                 {
-                    if (Cards[Card].id == null) continue;
-                    for (int i = 0; i < SoundCards.Length; i++)
-                        if (Cards[Card].id == Config.GetConfigValue($"Desk_{i + 1}_Sound_Card"))
-                            Channels[i] = Card;
+                    for (int Card = 0; Card < Cards.Length; Card++)
+                    {
+                        if (Cards[Card]?.id == null) continue;
+                        for (int i = 0; i < SoundCards.Length; i++)
+                            if (Cards[Card].id == Config.GetConfigValue($"Desk_{i + 1}_Sound_Card"))
+                                CardsForDesk[i] = Card;
+                    }
                 }
                 for (int i = 0; i < SoundCards.Length; i++)
-                    SoundCards[i].Sound.SoundCard = Channels[i];
+                {
+                    if (SoundCards[i]?.Sound != null)
+                        SoundCards[i].Sound.SoundCard = CardsForDesk[i];
+                }
                 foreach (Desk D in SoundCards)
                 {
+                    if (D?.Sound == null) continue;
                     D.SetBalance(GetPan(D.DeskN));
                     D.CurrentTrack = D.CurrentTrack;
                 }
@@ -416,24 +570,30 @@ namespace StD_Player_3
                 asioDevices[i] = 0;
 
             BASS_ASIO_DEVICEINFO[] ASIOCards = BassAsio.BASS_ASIO_GetDeviceInfos();
-            for (int Card = 0; Card < ASIOCards.Length; Card++)
+            if (ASIOCards != null)
             {
-                if (ASIOCards[Card].name == null) continue;
-                for (int i = 0; i < SoundCards.Length; i++)
-                    if (ASIOCards[Card].name == Config.GetConfigValue($"Desk_{i + 1}_ASIO_Sound_Card"))
-                        asioDevices[i] = Card;
+                for (int Card = 0; Card < ASIOCards.Length; Card++)
+                {
+                    if (ASIOCards[Card]?.name == null) continue;
+                    for (int i = 0; i < SoundCards.Length; i++)
+                        if (ASIOCards[Card].name == Config.GetConfigValue($"Desk_{i + 1}_ASIO_Sound_Card"))
+                            asioDevices[i] = Card;
+                }
             }
 
             for (int i = 0; i < SoundCards.Length; i++)
             {
-                SoundCards[i].Sound.SoundCard = 0; // BASS No-Sound декодер
-                if (SoundCards[i].Sound is Sound.ASIO_Channel asioChannel)
+                Desk desk = SoundCards[i];
+                if (desk?.Sound == null) continue;
+                desk.Sound.SoundCard = 0; // BASS No-Sound декодер
+                if (desk.Sound is Sound.ASIO_Channel asioChannel)
                 {
                     asioChannel.OutputDevice = asioDevices[i];
                 }
             }
             foreach (Desk D in SoundCards)
             {
+                if (D?.Sound == null) continue;
                 D.SetBalance(GetPan(D.DeskN));
                 D.CurrentTrack = D.CurrentTrack;
             }
@@ -441,8 +601,6 @@ namespace StD_Player_3
 
         private void LoadButtonLabel_Loaded(object sender, RoutedEventArgs e)
         {
-           
-            
         }
 
         private int GetPan(byte DeskN)
@@ -469,17 +627,19 @@ namespace StD_Player_3
 
         private void TimeLabel_MouseDown(object sender, MouseButtonEventArgs e)
         {
-            
         }
 
         private void Window_Closing(object sender, System.ComponentModel.CancelEventArgs e)
         {
-            foreach (Desk D in Channels)
-                D.Sound.Free();
+            try { timer?.Stop(); } catch { }
+            try { LevelsTimer?.Stop(); } catch { }
+            try { TimeTimer?.Stop(); } catch { }
+            ShutdownAudio();
         }
 
         private void OptionsButton_Click(object sender, RoutedEventArgs e)
         {
+            if (Loading) return;
             OptionsShow();
         }
 
@@ -492,38 +652,65 @@ namespace StD_Player_3
             if (SR == null) return;
             if (ST != SR.Type)
             {
-                foreach (Desk D in Channels)
-                    D.Sound.Free();
-                Bass.BASS_Free();
-                BassAsio.BASS_ASIO_Free();
-
+                ShutdownAudio();
                 Application.Current.Shutdown();
-                System.Diagnostics.Process.Start(Assembly.GetExecutingAssembly().Location);
+                try
+                {
+                    System.Diagnostics.Process.Start(Assembly.GetExecutingAssembly().Location);
+                }
+                catch (Exception ex)
+                {
+                    System.Diagnostics.Debug.WriteLine(ex);
+                }
+                return;
             }
-            switch (SR.Type)
+
+            if (Channels == null) return;
+            try
             {
-                case SoundType.Standart:
-
-                    foreach (Desk Channel in Channels)
-                    {
-                        Channel.Sound.SoundCard = SR.Desks[Channel.DeskN - 1].DeviceID;
-                        Channel.SetBalance((SR.Desks[Channel.DeskN - 1] as DeskOptionsStandart).Balance);
-                        Channel.CurrentTrack = Channel.CurrentTrack; // Для того, чтобы трек перезагрузился.
-                    }
-                    break;
-
-                case SoundType.ASIO:
-                    foreach (Desk Channel in Channels)
-                    {
-                        Channel.Sound.SoundCard = 0;
-                        if (Channel.Sound is Sound.ASIO_Channel asioChannel)
+                switch (SR.Type)
+                {
+                    case SoundType.Standart:
+                        foreach (Desk Channel in Channels)
                         {
-                            asioChannel.OutputDevice = SR.Desks[Channel.DeskN - 1].DeviceID;
+                            if (Channel?.Sound == null) continue;
+                            DeskOptions option = SR.Desks != null &&
+                                Channel.DeskN >= 1 && Channel.DeskN <= SR.Desks.Length
+                                ? SR.Desks[Channel.DeskN - 1]
+                                : null;
+                            if (option is DeskOptionsStandart standart)
+                            {
+                                Channel.Sound.SoundCard = standart.DeviceID;
+                                Channel.SetBalance(standart.Balance);
+                            }
+                            Channel.CurrentTrack = Channel.CurrentTrack;
                         }
-                        Channel.SetBalance((SR.Desks[Channel.DeskN - 1] as DeskOptionsASIO).ChannelsToInt());
-                        Channel.CurrentTrack = Channel.CurrentTrack; // Для того, чтобы трек перезагрузился.
-                    }
-                    break;
+                        break;
+
+                    case SoundType.ASIO:
+                        foreach (Desk Channel in Channels)
+                        {
+                            if (Channel?.Sound == null) continue;
+                            Channel.Sound.SoundCard = 0;
+                            DeskOptions option = SR.Desks != null &&
+                                Channel.DeskN >= 1 && Channel.DeskN <= SR.Desks.Length
+                                ? SR.Desks[Channel.DeskN - 1]
+                                : null;
+                            if (option is DeskOptionsASIO asioOptions &&
+                                Channel.Sound is Sound.ASIO_Channel asioChannel)
+                            {
+                                asioChannel.OutputDevice = asioOptions.DeviceID;
+                                Channel.SetBalance(asioOptions.ChannelsToInt());
+                            }
+                            Channel.CurrentTrack = Channel.CurrentTrack;
+                        }
+                        break;
+                }
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show(this, "Не удалось применить настройки:\n" + ex.Message,
+                    "Ошибка настроек", MessageBoxButton.OK, MessageBoxImage.Error);
             }
         }
     }

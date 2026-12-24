@@ -23,6 +23,8 @@ namespace Sound
         protected long LastPos;
         protected BASSFlag AudioChannel = BASSFlag.BASS_SPEAKER_FRONT;
         private GCHandle _hGCFile;
+        private string _sourceFileName;
+        private byte[] _sourceBytes;
 
         /// <summary>
         /// Получение текущей позиции.
@@ -102,18 +104,37 @@ namespace Sound
         {
             get
             {
-                if (Channel == 0) return 0;
-                return Convert.ToInt32(Math.Round(GetPosition() * 1000f / Length));
+                if (Channel == 0 || Length <= 0) return 0;
+                long pos;
+                try
+                {
+                    pos = GetPosition();
+                }
+                catch (Exception ex)
+                {
+                    System.Diagnostics.Debug.WriteLine(ex);
+                    return 0;
+                }
+                if (pos <= 0) return 0;
+                if (pos >= Length) return 1000;
+                return Convert.ToInt32(Math.Round(pos * 1000.0 / Length));
             }
 
             set
             {
-                if (Channel == 0) return;
+                if (Channel == 0 || Length <= 0) return;
                 int Pos = value;
-                if (value < 0) Pos = 0;
-                if (value > 1000) Pos = 1000;
+                if (Pos < 0) Pos = 0;
+                if (Pos > 1000) Pos = 1000;
 
-                SetPosition(Pos * Length / 1000);
+                try
+                {
+                    SetPosition((long)Pos * Length / 1000);
+                }
+                catch (Exception ex)
+                {
+                    System.Diagnostics.Debug.WriteLine(ex);
+                }
             }
         }
 
@@ -130,12 +151,19 @@ namespace Sound
         public SoundBase(int balance = 0, int volume = 100)
         {
             Balance = balance;
-            Volume = volume;
+            Volume = ClampVolume(volume);
 
             timer = new System.Windows.Threading.DispatcherTimer(System.Windows.Threading.DispatcherPriority.Normal);
             timer.Tick += new EventHandler(timerTick);
             timer.Interval = new TimeSpan(0, 0, 0, 0, 50);
             timer.Start();
+        }
+
+        protected static int ClampVolume(int volume)
+        {
+            if (volume < 0) return 0;
+            if (volume > 100) return 100;
+            return volume;
         }
 
         /// <summary>
@@ -145,16 +173,24 @@ namespace Sound
         /// <param name="e"></param>
         private void timerTick(object sender, EventArgs e)
         {
-            if (!State) return;
+            if (!State || Channel == 0 || Length <= 0) return;
 
-            long Pos = GetPosition();
-            if (Pos >= Length/* || Pos == LastPos*/)
+            try
             {
-                State = false;
-                Stop();
-                OnAutoStop(new EventArgs());
+                long Pos = GetPosition();
+                if (Pos < 0) return;
+                if (Pos >= Length)
+                {
+                    State = false;
+                    Stop();
+                    OnAutoStop(new EventArgs());
+                }
+                LastPos = Pos;
             }
-            LastPos = Pos;
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine(ex);
+            }
         }
 
         /// <summary>
@@ -167,18 +203,99 @@ namespace Sound
         }
 
         /// <summary>
+        /// Закрывает текущий поток и освобождает закреплённый буфер в памяти.
+        /// </summary>
+        public virtual void Close()
+        {
+            State = false;
+            LastPos = 0;
+            Repeate = false;
+            Length = 0;
+            FreeCurrentStream();
+            _sourceFileName = null;
+            _sourceBytes = null;
+        }
+
+        /// <summary>
+        /// Создаёт декодирующий поток из файла.
+        /// </summary>
+        private bool CreateStreamFromFile(string FileName, bool repeate)
+        {
+            if (string.IsNullOrWhiteSpace(FileName) || !File.Exists(FileName)) return false;
+            BASSFlag Loop = repeate
+                ? BASSFlag.BASS_MUSIC_LOOP
+                : BASSFlag.BASS_DEFAULT;
+            Channel = Bass.BASS_StreamCreateFile(FileName, 0, 0,
+                BASSFlag.BASS_SAMPLE_FLOAT | Loop | AudioChannel);
+            return Channel != 0;
+        }
+
+        /// <summary>
+        /// Создаёт декодирующий поток из массива байтов, закреплённого в памяти.
+        /// </summary>
+        private bool CreateStreamFromBytes(byte[] ByteStream, bool repeate)
+        {
+            if (ByteStream == null || ByteStream.Length == 0) return false;
+            BASSFlag Loop = repeate
+                ? BASSFlag.BASS_MUSIC_LOOP
+                : BASSFlag.BASS_DEFAULT;
+
+            try
+            {
+                _hGCFile = GCHandle.Alloc(ByteStream, GCHandleType.Pinned);
+                Channel = Bass.BASS_StreamCreateFile(_hGCFile.AddrOfPinnedObject(),
+                                  0L, ByteStream.Length, BASSFlag.BASS_SAMPLE_FLOAT | Loop | AudioChannel);
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine(ex);
+                Channel = 0;
+            }
+
+            if (Channel == 0)
+            {
+                if (_hGCFile.IsAllocated)
+                {
+                    try { _hGCFile.Free(); } catch { }
+                }
+                return false;
+            }
+            return true;
+        }
+
+        /// <summary>
+        /// Пересоздаёт поток из ранее открытого источника (файла или буфера в памяти).
+        /// Используется для безопасной перенастройки ASIO без потери трека.
+        /// </summary>
+        protected bool ReopenCurrentSource()
+        {
+            FreeCurrentStream();
+            bool created = false;
+            if (_sourceBytes != null && _sourceBytes.Length > 0)
+                created = CreateStreamFromBytes(_sourceBytes, Repeate);
+            else if (!string.IsNullOrWhiteSpace(_sourceFileName))
+                created = CreateStreamFromFile(_sourceFileName, Repeate);
+            if (!created) return false;
+
+            SetOpenParameters();
+            return Channel != 0;
+        }
+
+        /// <summary>
         /// Открыть файл для проигрывания из файла.
         /// </summary>
         /// <param name="FileName">Имя файла для открытия</param>
         /// <param name="repeate">Повторять ли звук после окончания</param>
         public void Open(string FileName, bool repeate = false)
         {
+            Close();
+            if (string.IsNullOrWhiteSpace(FileName) || !File.Exists(FileName)) return;
+
             SetDevice(SoundCard);
             Repeate = repeate;
-            BASSFlag Loop = repeate
-                ? BASSFlag.BASS_MUSIC_LOOP
-                : BASSFlag.BASS_DEFAULT;
-            Channel = Bass.BASS_StreamCreateFile(FileName, 0, 0, BASSFlag.BASS_SAMPLE_FLOAT | Loop | AudioChannel);
+            if (!CreateStreamFromFile(FileName, repeate)) return;
+            _sourceFileName = FileName;
+            _sourceBytes = null;
             SetOpenParameters();
 
             ConnectToSoundProtocol();
@@ -189,10 +306,13 @@ namespace Sound
         /// </summary>
         private void SetOpenParameters()
         {
-            Bass.BASS_ChannelSetAttribute(Channel, BASSAttribute.BASS_ATTRIB_VOL, Volume / 100f);
-            Bass.BASS_ChannelSetAttribute(Channel, BASSAttribute.BASS_ATTRIB_PAN, Balance);
+            if (Channel == 0) return;
+            State = false;
+            LastPos = 0;
+            Bass.BASS_ChannelSetAttribute(Channel, BASSAttribute.BASS_ATTRIB_VOL, ClampVolume(Volume) / 100f);
             SetBalance(Balance);
             Length = GetLength();
+            if (Length < 0) Length = 0;
         }
 
         /// <summary>
@@ -200,14 +320,25 @@ namespace Sound
         /// </summary>
         protected void FreeCurrentStream()
         {
-            if (Channel != 0)
+            int oldChannel = Channel;
+            Channel = 0;
+            try
             {
-                Bass.BASS_StreamFree(Channel);
-                Channel = 0;
+                if (oldChannel != 0)
+                    Bass.BASS_StreamFree(oldChannel);
             }
-            if (_hGCFile.IsAllocated)
+            catch (Exception ex)
             {
-                _hGCFile.Free();
+                System.Diagnostics.Debug.WriteLine(ex);
+            }
+            finally
+            {
+                if (_hGCFile.IsAllocated)
+                {
+                    try { _hGCFile.Free(); } catch { }
+                }
+                Length = 0;
+                LastPos = 0;
             }
         }
 
@@ -218,19 +349,36 @@ namespace Sound
         /// <param name="repeate">Повторять ли звук после окончания</param>
         public void Open(Stream FileStream, bool repeate = false)
         {
-            FreeCurrentStream();
+            Close();
             if (FileStream == null) return;
-            if (FileStream is MemoryStream ms && ms.TryGetBuffer(out ArraySegment<byte> seg) && seg.Offset == 0 && seg.Count == ms.Length)
-            {
-                Open(seg.Array, repeate);
-                return;
-            }
-            long length = FileStream.Length;
-            byte[] buffer = new byte[length];
-            FileStream.Position = 0;
-            FileStream.Read(buffer, 0, (int)length);
 
-            Open(buffer, repeate);
+            try
+            {
+                MemoryStream ms = FileStream as MemoryStream;
+                if (ms != null)
+                {
+                    ArraySegment<byte> seg;
+                    if (ms.TryGetBuffer(out seg) && seg.Array != null &&
+                        seg.Offset == 0 && seg.Count == ms.Length && seg.Array.Length == ms.Length)
+                    {
+                        Open(seg.Array, repeate);
+                        return;
+                    }
+                    Open(ms.ToArray(), repeate);
+                    return;
+                }
+
+                using (MemoryStream buffer = new MemoryStream())
+                {
+                    if (FileStream.CanSeek) FileStream.Position = 0;
+                    FileStream.CopyTo(buffer);
+                    Open(buffer.ToArray(), repeate);
+                }
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine(ex);
+            }
         }
 
         /// <summary>
@@ -240,20 +388,14 @@ namespace Sound
         /// <param name="repeate">Повторять ли звук после окончания</param>
         public void Open(byte[] ByteStream, bool repeate = false)
         {
-            FreeCurrentStream();
+            Close();
             if (ByteStream == null || ByteStream.Length == 0) return;
             SetDevice(SoundCard);
             Repeate = repeate;
-            BASSFlag Loop = repeate
-                ? BASSFlag.BASS_MUSIC_LOOP
-                : BASSFlag.BASS_DEFAULT;
-
-            _hGCFile = GCHandle.Alloc(ByteStream, GCHandleType.Pinned);
-            Channel = Bass.BASS_StreamCreateFile(_hGCFile.AddrOfPinnedObject(),
-                              0L, ByteStream.Length, BASSFlag.BASS_SAMPLE_FLOAT | Loop | AudioChannel);
-            Bass.BASS_ErrorGetCode();
+            if (!CreateStreamFromBytes(ByteStream, repeate)) return;
+            _sourceBytes = ByteStream;
+            _sourceFileName = null;
             SetOpenParameters();
-
             ConnectToSoundProtocol();
         }
 
@@ -263,7 +405,16 @@ namespace Sound
         public void Play()
         {
             if (Channel == 0) return;
-            ChannelPlay(Channel, false);
+            bool ok = false;
+            try
+            {
+                ok = ChannelPlay(Channel, false);
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine(ex);
+            }
+            if (!ok) return;
             State = true;
             DoOnPlay(null);
         }
@@ -275,17 +426,26 @@ namespace Sound
 
         public void Pause()
         {
-            if (State)
+            if (Channel == 0) return;
+
+            try
             {
-                ChannelPause(Channel);
-                State = false;
-                DoOnPause(null);
+                if (State)
+                {
+                    if (!ChannelPause(Channel)) return;
+                    State = false;
+                    DoOnPause(null);
+                }
+                else
+                {
+                    if (!ChannelPlay(Channel, false)) return;
+                    State = true;
+                    DoOnPlay(null);
+                }
             }
-            else
+            catch (Exception ex)
             {
-                ChannelPlay(Channel, false);
-                State = true;
-                DoOnPlay(null);
+                System.Diagnostics.Debug.WriteLine(ex);
             }
         }
 
@@ -296,19 +456,36 @@ namespace Sound
 
         public void Stop()
         {
-            if (State)
+            if (Channel != 0)
             {
-                ChannelStop(Channel);
-                State = false;
+                try { ChannelStop(Channel); } catch (Exception ex) { System.Diagnostics.Debug.WriteLine(ex); }
             }
-
-            SetPosition(0);
+            State = false;
+            if (Channel != 0)
+            {
+                try { SetPosition(0); } catch (Exception ex) { System.Diagnostics.Debug.WriteLine(ex); }
+            }
             DoOnStop(null);
         }
 
         protected virtual void DoOnStop(object InObject)
         {
             OnStop?.Invoke(this, new EventArgs());
+        }
+
+        private static string FormatSeconds(double seconds, bool roundToNearest)
+        {
+            if (double.IsNaN(seconds) || double.IsInfinity(seconds) || seconds < 0)
+                return "--:--";
+
+            long totalSeconds = roundToNearest
+                ? (long)Math.Round(seconds)
+                : (long)Math.Floor(seconds);
+            if (totalSeconds < 0) totalSeconds = 0;
+
+            long minutes = totalSeconds / 60;
+            long secs = totalSeconds % 60;
+            return minutes.ToString("D2") + ":" + secs.ToString("D2");
         }
 
         /// <summary>
@@ -318,12 +495,16 @@ namespace Sound
         public string PositionTime()
         {
             if (Channel == 0) return "--:--";
-
-            double PosSeconds = Bass.BASS_ChannelBytes2Seconds(Channel, GetPosition());
-            int PosMinute = Convert.ToInt32(Math.Floor(PosSeconds / 60));
-            int PosSecond = Convert.ToInt32(Math.Floor(PosSeconds - (PosMinute * 60)));
-            string Pos = PosMinute.ToString("D2") + ":" + PosSecond.ToString("D2");
-            return Pos;
+            try
+            {
+                double PosSeconds = Bass.BASS_ChannelBytes2Seconds(Channel, GetPosition());
+                return FormatSeconds(PosSeconds, false);
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine(ex);
+                return "--:--";
+            }
         }
 
         /// <summary>
@@ -332,14 +513,20 @@ namespace Sound
         /// <param name="position">Время в промилле (десятые процента)</param>
         public string PositionTime(int position)
         {
-            if (Channel == 0) return "--:--";
-
-            double PosSeconds = Bass.BASS_ChannelBytes2Seconds(Channel,
-                position * Length / 1000);
-            int PosMinute = Convert.ToInt32(Math.Floor(PosSeconds / 60f));
-            int PosSecond = Convert.ToInt32(Math.Floor(PosSeconds - (PosMinute * 60)));
-            string Pos = PosMinute.ToString("D2") + ":" + PosSecond.ToString("D2");
-            return Pos;
+            if (Channel == 0 || Length <= 0) return "--:--";
+            if (position < 0) position = 0;
+            if (position > 1000) position = 1000;
+            try
+            {
+                double PosSeconds = Bass.BASS_ChannelBytes2Seconds(Channel,
+                    (long)position * Length / 1000);
+                return FormatSeconds(PosSeconds, false);
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine(ex);
+                return "--:--";
+            }
         }
 
         /// <summary>
@@ -348,13 +535,17 @@ namespace Sound
         /// <returns></returns>
         public string LengthTime()
         {
-            if (Channel == 0) return "--:--";
-
-            double PosSeconds = Bass.BASS_ChannelBytes2Seconds(Channel, Length);
-            int PosMinute = Convert.ToInt32(Math.Floor(PosSeconds / 60f));
-            int PosSecond = Convert.ToInt32(Math.Round(PosSeconds - (PosMinute * 60)));
-            string Pos = PosMinute.ToString("D2") + ":" + PosSecond.ToString("D2");
-            return Pos;
+            if (Channel == 0 || Length <= 0) return "--:--";
+            try
+            {
+                double PosSeconds = Bass.BASS_ChannelBytes2Seconds(Channel, Length);
+                return FormatSeconds(PosSeconds, true);
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine(ex);
+                return "--:--";
+            }
         }
 
         /// <summary>

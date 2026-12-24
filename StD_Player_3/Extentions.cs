@@ -11,10 +11,10 @@ namespace Extentions
         public static int LowWord(this int number)
         { return number & 0x0000FFFF; }
         public static int LowWord(this int number, int newValue)
-        { return (int)(number & 0xFFFF0000) + (newValue & 0x0000FFFF); }
+        { return unchecked((int)(number & 0xFFFF0000u)) | (newValue & 0x0000FFFF); }
         public static int HighWord(this int number)
-        { return (int)(number & 0xFFFF0000)/0xFFFF; }
+        { return (number >> 16) & 0x0000FFFF; }
         public static int HighWord(this int number, int newValue)
-        { return (number & 0x0000FFFF) / 0xFFFF + (newValue << 16); }
+        { return (number & 0x0000FFFF) | (newValue << 16); }
     }
 }
